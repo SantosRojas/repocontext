@@ -1,0 +1,31 @@
+[package]
+name = "repocontext"
+description = "Repository context engine and MCP server for LLMs and coding agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../README.md"
+
+[[bin]]
+name = "repocontext"
+path = "src/main.rs"
+
+[features]
+default = []
+clipboard = ["dep:arboard"]
+
+[dependencies]
+anyhow.workspace = true
+arboard = { workspace = true, optional = true }
+clap.workspace = true
+repocontext-core = { version = "0.1.0", path = "../repocontext-core" }
+repocontext-mcp = { version = "0.1.0", path = "../repocontext-mcp" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,13 @@
+[pack]
+mode = "full"
+format = "xml"
+max_file_bytes = 1048576
+max_total_bytes = 134217728
+max_files = 20000
+include_tree = true
+model = "cl100k_base"
+include_patterns = []
+exclude_patterns = ["**/*.min.js", "**/*.map", "**/vendor/**", "**/generated/**"]
+
+[secrets]
+custom_patterns = []

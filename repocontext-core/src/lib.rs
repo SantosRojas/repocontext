@@ -1,0 +1,36 @@
+//! Domain layer for repository discovery, safe inspection and LLM context generation.
+//! This crate intentionally has no dependency on CLI or MCP transports.
+
+mod compress;
+mod config;
+mod error;
+mod format;
+mod git;
+mod inspect;
+mod model;
+mod security;
+mod tokens;
+mod walker;
+
+pub use compress::extract_symbols_outline;
+pub use config::{ProjectConfig, load_project_config, write_default_config};
+pub use error::{Error, Result};
+pub use git::{
+    GitCacheStats, RepoSource, ResolvedRepository, changed_files_since, clear_git_cache,
+    git_cache_dir, git_cache_stats, resolve_source,
+};
+pub use inspect::{
+    audit_repository, audit_repository_with_overrides, diff_repository, get_project_tree,
+    get_project_tree_with_overrides, list_repository_files, outline_file, outline_repo_file,
+    outline_repository, pack_repository, pack_repository_split_with_overrides,
+    pack_repository_with_overrides, read_file_range, read_filtered_file, read_repo_file,
+    read_repo_file_range, read_repo_files_batch, relativize_to_root, search_repository,
+};
+pub use model::{
+    AuditReport, BatchFileItem, BatchFileRequest, BatchReadResult, DiffFileEntry, DiffResult,
+    FileAudit, FileEntry, FileList, FileSlice, OmittedFile, OutlineBatchResult, OutputFormat,
+    PackChunk, PackConfig, PackMode, PackOverrides, PackReport, PackResult, ProjectTree,
+    RepositoryMetadata, SearchFileCount, SearchMatch, SearchMode, SearchOptions, SearchResult,
+    SplitPackResult, SymbolEntry, SymbolOutline,
+};
+pub use tokens::is_exact_tokenizer;

@@ -1,0 +1,7 @@
+/target/
+*.context.xml
+*.context.md
+*.context.txt
+.repocontext-cache/
+.DS_Store
+Thumbs.db

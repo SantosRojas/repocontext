@@ -1,0 +1,64 @@
+[workspace]
+resolver = "3"
+members = [
+    "repocontext-core",
+    "repocontext-mcp",
+    "repocontext-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/SantosRojas/repocontext"
+authors = ["repocontext contributors"]
+keywords = ["llm", "context", "mcp", "tree-sitter", "repository"]
+categories = ["command-line-utilities", "development-tools"]
+
+[workspace.dependencies]
+anyhow = "1"
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control", "windows-sys"] }
+camino = { version = "1", features = ["serde1"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+blake3 = "1"
+fs2 = "0.4"
+clap = { version = "4.6.10", features = ["derive", "env", "wrap_help"] }
+dirs = "6"
+globset = "0.4"
+ignore = "0.4.33"
+rayon = "1"
+regex = "1"
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "schemars", "transport-io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tiktoken-rs = "0.12.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "io-util", "signal", "sync", "time"] }
+toml = "1.2.3"
+tree-sitter = "0.27.2"
+tree-sitter-c = "0.24.2"
+tree-sitter-c-sharp = "0.24.0"
+tree-sitter-cpp = "0.23.4"
+tree-sitter-go = "0.25.0"
+tree-sitter-java = "0.23.5"
+tree-sitter-javascript = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24.2"
+tree-sitter-typescript = "0.23.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

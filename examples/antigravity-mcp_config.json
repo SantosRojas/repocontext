@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "repocontext": {
+      "command": "repocontext",
+      "args": ["mcp", "--allow-root", "."]
+    }
+  }
+}

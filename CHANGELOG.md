@@ -1,0 +1,49 @@
+# Changelog
+
+Todos los cambios relevantes de `repocontext` se documentan en este archivo.
+
+El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el versionado sigue [Semantic Versioning](https://semver.org/lang/es/).
+
+## [Unreleased]
+
+### Added
+- **Búsqueda, listado y lectura por rangos** (`search_repository`, `list_repository_files`, `read_file_range` en `repocontext-core`; comandos CLI `search`, `list`, `read-range`; tools MCP `search_repository`, `list_files`, `read_file_range`):
+  - Búsqueda literal o regex con límites de consulta, memoria de regex, resultados y `max_total_bytes`, siempre con redacción de secretos.
+  - Lectura por rangos acotada a 5 000 líneas por llamada con reporte de truncado para paginación.
+- **Formato JSON estructurado** (`OutputFormat::Json`, `--format json` en CLI y `format="json"` en MCP).
+- **Salida dividida por tokens** (`pack_repository_split_with_overrides` y CLI `pack --split-output <TOKENS>` / `--split-tokens <TOKENS>`): genera partes autocontenidas (`*.part01.*`, `*.part02.*`, ...) respetando fronteras de archivo.
+- **Modo diff** (`changed_since` en `PackConfig`/`PackOverrides`, CLI `pack --changed-since <REF>` y parámetro MCP `changed_since`): empaqueta archivos modificados, añadidos y no rastreados con validación anti-inyección de opciones Git.
+- **Presupuesto por relevancia**: al recortar por `--max-tokens`, prioriza manifiestos/README raíz, entrypoints y código fuente sobre tests, vendor, lockfiles y archivos minificados, manteniendo el render en orden de ruta.
+- **`structuredContent` en MCP**: las 7 tools estructuradas (`pack_repository`, `get_project_tree`, `audit_context_tokens`, `extract_symbols_outline`, `search_repository`, `list_files`, `read_file_range`) devuelven tanto `content` legible como `structuredContent` tipado.
+- **Salida determinista** (`--deterministic` en `pack`, `tree` y `audit`; `deterministic` en MCP y `PackConfig`) omitiendo `analyzed_at`.
+- **Reporte detallado de archivos omitidos** (`report.omitted` con `path` y `reason`, incluyendo archivos sensibles descartados durante el recorrido).
+- **5 nuevas gramáticas Tree-sitter** para compresión AST y `outline`: **Go, Java, C#, C y C++** (10 lenguajes con AST real en total).
+- **Mejoras orientadas a agentes de IA (Antigravity, OpenCode, Claude Code)**:
+  - **Coordenadas de línea y miembros en `outline`/`compressed`**: cada símbolo incluye rango `[Linicio-Lfin]` y `items` estructurados (`start_line`, `end_line`, `kind`, `depth`), conserva campos de structs/interfaces y variantes de enums, y corrige funciones flecha multilínea en JS/TS y `type_spec` en Go.
+  - **Nuevas tools MCP y CLI**: `list_roots`, `read_files` (lectura por lotes hasta 50 items) y `git_diff` / `repocontext diff` (parches unificados redactados), además de soporte `source` + `revision` remoto en `read_filtered_file`, `read_file_range` y `extract_symbols_outline`.
+  - **Anotaciones MCP y eficiencia de respuesta**: todas las tools declaran `readOnlyHint`/`idempotentHint`; `pack_repository` evita duplicar `content` en `structuredContent` y reporta `rendered_tokens`; `tool_structured` usa JSON compacto; el tope MCP por defecto pasa a `20 000` tokens y `list_files` a `500`.
+  - **`search_repository` mejorado**: escaneo paralelo con `rayon`, modos `content` (con `context_lines` y `offset`), `files_with_matches` y `count`, además de `--changed-since` en `tree`, `list`, `search` y `audit`.
+  - **Caché remota con TTL** (`REPOCONTEXT_REMOTE_CACHE_TTL_SECS`, 60 s por defecto) y exclusión de lockfiles por defecto (`include_lockfiles = false`, opt-in con `--include-lockfiles`).
+- **Configuración `deny.toml`** para auditoría de licencias/advisories con `cargo-deny`.
+
+### Changed
+- **Seguridad en `search_repository` y `SecretScanner`**: `search_repository` redacta cada archivo *antes* de evaluar la búsqueda para evitar sondeo de secretos; `SecretScanner` soporta comillas escapadas (`\"`) y evita falsos positivos sobre anotaciones de tipos y llamadas de código (`Option<String>`, `env::var(...)`).
+- **Multi-raíz MCP y rutas en `outline`**: `--allow-root` conserva el orden indicado por el operador, rechaza rutas relativas ambiguas entre raíces, expone `repocontext://roots` y relativiza rutas en `extract_symbols_outline`.
+- **Rutas Git y walker**: `changed_files_since` usa `-c core.quotepath=false -z`, los patrones terminados en `/` o nombres de carpeta existentes se expanden a `dir/**`, y `build`/`dist` ya no se omiten dentro de subdirectorios cuando no están ignorados ni en la raíz.
+
+### Changed
+- **`.repocontextignore`** ahora usa el motor `ignore::gitignore::GitignoreBuilder`, soportando sintaxis gitignore completa (negaciones `!`, patrones en subdirectorios, anclado `/ruta` y reglas de directorio) con límites de seguridad de 64 KiB y 512 reglas.
+- **Compresión heurística honesta**: para lenguajes sin gramática Tree-sitter, el encabezado declara explícitamente que los cuerpos no se garantizan omitidos y excluye llamadas calificadas (p. ej. `System.out.println(...)`).
+- **Privacidad del campo `source`**: los repositorios locales se reportan como ruta relativa al directorio de trabajo o `./<nombre>`, sin exponer rutas absolutas ni nombres de usuario.
+- **Plantillas `.env`**: `.env.example`, `.env.sample`, `.env.template` y `.env.dist` se incluyen por defecto; `.env` reales y variantes de entorno continúan bloqueados.
+
+### Fixed
+- **Rutas Windows case-insensitive**: `read`, `outline` y MCP `read_filtered_file` aceptan rutas absolutas dentro de la raíz permitida independientemente de mayúsculas/minúsculas (tanto en forma `C:\...` como `\\?\C:\...`).
+- **Inferencia de raíz en `outline`**: resuelve la raíz desde el directorio de trabajo o el ancestro más cercano con `repocontext.toml`/`.git`, aplicando los patrones personalizados de secretos sin exigir `--root`.
+- **Etiqueta de tokenizer en CLI**: el resumen (`exactos` vs `estimados`) usa el modelo efectivo (`report.model`) resuelto tras aplicar `repocontext.toml`.
+- **`read_file_range` en archivos vacíos**: devuelve `end_line: 0` cuando `total_lines == 0` y expone `next_start_line` cuando el rango queda truncado.
+
+## [0.1.0] - 2026-12-06
+
+### Added
+- Motor `repocontext-core` con empaquetado XML/Markdown/Text, compresión AST (Rust, Python, JS, TS, TSX), redacción de secretos, auditoría de tokens (tiktoken BPE + estimación), soporte Git remoto HTTPS/SSH con caché de mirrors y servidor MCP `stdio`.

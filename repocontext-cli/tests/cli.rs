@@ -1,0 +1,310 @@
+use std::{fs, process::Command};
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_repocontext"))
+}
+
+#[test]
+fn cli_pack_tree_audit_outline_read_init_work_end_to_end() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::create_dir_all(repo.path().join("src")).unwrap();
+    fs::write(
+        repo.path().join("src/lib.rs"),
+        "pub struct Engine;\nimpl Engine {\n    pub fn start(&self) -> bool {\n        let api_key = \"super-secret-cli-value\";\n        !api_key.is_empty()\n    }\n}\n",
+    )
+    .unwrap();
+    fs::write(repo.path().join(".env"), "DB_PASS=never-leak-me\n").unwrap();
+
+    // init
+    let init_out = bin().args(["init"]).arg(repo.path()).output().unwrap();
+    assert!(init_out.status.success(), "{:?}", init_out);
+    assert!(repo.path().join("repocontext.toml").exists());
+
+    // Second init must refuse to overwrite
+    let init_again = bin().args(["init"]).arg(repo.path()).output().unwrap();
+    assert!(!init_again.status.success());
+
+    // pack to file in markdown mode with --quiet
+    let out_file = repo.path().join("packed.md");
+    let pack_out = bin()
+        .arg("pack")
+        .arg(repo.path())
+        .args([
+            "--format",
+            "md",
+            "--mode",
+            "full",
+            "--exclude",
+            "repocontext.toml",
+            "--quiet",
+            "--output",
+        ])
+        .arg(&out_file)
+        .output()
+        .unwrap();
+    assert!(pack_out.status.success(), "{:?}", pack_out);
+    assert!(pack_out.stderr.is_empty());
+    let packed = fs::read_to_string(&out_file).unwrap();
+    assert!(packed.contains("```rust\n"));
+    assert!(packed.contains("[REDACTED:SECRET]"));
+    assert!(!packed.contains("super-secret-cli-value"));
+    assert!(!packed.contains("never-leak-me"));
+
+    // tree --json
+    let tree_out = bin()
+        .arg("tree")
+        .arg(repo.path())
+        .args([
+            "--json",
+            "--exclude",
+            "packed.md",
+            "--exclude",
+            "repocontext.toml",
+        ])
+        .output()
+        .unwrap();
+    assert!(tree_out.status.success(), "{:?}", tree_out);
+    let tree_json: serde_json::Value = serde_json::from_slice(&tree_out.stdout).unwrap();
+    assert_eq!(tree_json["file_count"], 1);
+
+    // audit --format table
+    let audit_out = bin()
+        .arg("audit")
+        .arg(repo.path())
+        .args([
+            "--format",
+            "table",
+            "--exclude",
+            "packed.md",
+            "--exclude",
+            "repocontext.toml",
+        ])
+        .output()
+        .unwrap();
+    assert!(audit_out.status.success(), "{:?}", audit_out);
+    let audit_text = String::from_utf8_lossy(&audit_out.stdout);
+    assert!(audit_text.contains("Rust"));
+    assert!(audit_text.contains("src/lib.rs"));
+
+    // outline
+    let outline_out = bin()
+        .arg("outline")
+        .arg(repo.path().join("src/lib.rs"))
+        .output()
+        .unwrap();
+    assert!(outline_out.status.success(), "{:?}", outline_out);
+    let outline_json: serde_json::Value = serde_json::from_slice(&outline_out.stdout).unwrap();
+    assert_eq!(outline_json["parser_used"], true);
+    assert_eq!(outline_json["path"], "src/lib.rs");
+    assert!(!outline_json["items"].as_array().unwrap().is_empty());
+
+    // read redacts secrets by default
+    let read_out = bin()
+        .arg("read")
+        .arg(repo.path())
+        .arg("src/lib.rs")
+        .output()
+        .unwrap();
+    assert!(read_out.status.success(), "{:?}", read_out);
+    let read_text = String::from_utf8_lossy(&read_out.stdout);
+    assert!(read_text.contains("[REDACTED:SECRET]"));
+    assert!(!read_text.contains("super-secret-cli-value"));
+
+    // cache info
+    let cache_out = bin().args(["cache", "info"]).output().unwrap();
+    assert!(cache_out.status.success(), "{:?}", cache_out);
+    assert!(String::from_utf8_lossy(&cache_out.stdout).contains("Cache dir:"));
+}
+
+#[test]
+fn cli_search_list_and_read_range_return_structured_output() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::create_dir_all(repo.path().join("src")).unwrap();
+    fs::write(
+        repo.path().join("src/lib.rs"),
+        "pub fn start() {\n    let api_key = \"super-secret-cli-value\";\n    println!(\"started\");\n}\n",
+    )
+    .unwrap();
+    fs::write(repo.path().join("notes.txt"), "hello world\nsecond line\n").unwrap();
+
+    let search_out = bin()
+        .arg("search")
+        .arg(repo.path())
+        .args(["START"])
+        .output()
+        .unwrap();
+    assert!(search_out.status.success(), "{:?}", search_out);
+    let search_json: serde_json::Value = serde_json::from_slice(&search_out.stdout).unwrap();
+    assert_eq!(search_json["matches"][0]["path"], "src/lib.rs");
+    assert_eq!(search_json["matches"][0]["line"], 1);
+    assert_eq!(search_json["case_sensitive"], false);
+
+    let list_out = bin()
+        .arg("list")
+        .arg(repo.path())
+        .args(["--json", "--limit", "1"])
+        .output()
+        .unwrap();
+    assert!(list_out.status.success(), "{:?}", list_out);
+    let list_json: serde_json::Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(list_json["files"].as_array().unwrap().len(), 1);
+    assert_eq!(list_json["truncated"], true);
+
+    let range_out = bin()
+        .arg("read-range")
+        .arg(repo.path())
+        .arg("notes.txt")
+        .args(["--start-line", "2", "--end-line", "2"])
+        .output()
+        .unwrap();
+    assert!(range_out.status.success(), "{:?}", range_out);
+    let range_json: serde_json::Value = serde_json::from_slice(&range_out.stdout).unwrap();
+    assert_eq!(range_json["path"], "notes.txt");
+    assert_eq!(range_json["content"], "second line");
+    assert_eq!(range_json["total_lines"], 2);
+}
+
+#[test]
+fn cli_pack_supports_json_split_output_and_changed_since() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("a.txt"), "alpha ".repeat(40)).unwrap();
+    fs::write(repo.path().join("b.txt"), "beta ".repeat(40)).unwrap();
+
+    // JSON format to stdout
+    let json_out = bin()
+        .arg("pack")
+        .arg(repo.path())
+        .args(["--format", "json", "--deterministic", "--quiet"])
+        .output()
+        .unwrap();
+    assert!(json_out.status.success(), "{:?}", json_out);
+    let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(parsed["report"]["included_files"], 2);
+    assert_eq!(parsed["metadata"]["analyzed_at"], "");
+    assert_eq!(parsed["files"].as_array().unwrap().len(), 2);
+
+    // Split output into parts
+    let out_dir = tempfile::tempdir().unwrap();
+    let base = out_dir.path().join("bundle.json");
+    let split_out = bin()
+        .arg("pack")
+        .arg(repo.path())
+        .args([
+            "--format",
+            "json",
+            "--deterministic",
+            "--split-output",
+            "60",
+            "--quiet",
+            "--output",
+        ])
+        .arg(&base)
+        .output()
+        .unwrap();
+    assert!(split_out.status.success(), "{:?}", split_out);
+    let part1 = out_dir.path().join("bundle.part01.json");
+    let part2 = out_dir.path().join("bundle.part02.json");
+    assert!(part1.exists());
+    assert!(part2.exists());
+    let p1: serde_json::Value = serde_json::from_str(&fs::read_to_string(&part1).unwrap()).unwrap();
+    let p2: serde_json::Value = serde_json::from_str(&fs::read_to_string(&part2).unwrap()).unwrap();
+    assert_eq!(p1["files"][0]["path"], "a.txt");
+    assert_eq!(p2["files"][0]["path"], "b.txt");
+
+    // --changed-since HEAD in a git repo
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .current_dir(repo.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "{:?}", status);
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "test@example.test"]);
+    git(&["config", "user.name", "test"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "initial"]);
+
+    fs::write(repo.path().join("b.txt"), "beta updated\n").unwrap();
+    fs::write(repo.path().join("c.txt"), "brand new untracked\n").unwrap();
+
+    let diff_out = bin()
+        .arg("pack")
+        .arg(repo.path())
+        .args([
+            "--changed-since",
+            "HEAD",
+            "--format",
+            "json",
+            "--no-tree",
+            "--quiet",
+        ])
+        .output()
+        .unwrap();
+    assert!(diff_out.status.success(), "{:?}", diff_out);
+    let diff_json: serde_json::Value = serde_json::from_slice(&diff_out.stdout).unwrap();
+    let paths: Vec<&str> = diff_json["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["b.txt", "c.txt"]);
+
+    // diff command redacts secrets and reports changed files
+    fs::write(
+        repo.path().join("b.txt"),
+        "api_key = \"cli-diff-secret-value-99\"\n",
+    )
+    .unwrap();
+    let diff_cmd_out = bin()
+        .arg("diff")
+        .arg(repo.path())
+        .args(["--json", "--deterministic"])
+        .output()
+        .unwrap();
+    assert!(diff_cmd_out.status.success(), "{:?}", diff_cmd_out);
+    let diff_cmd_json: serde_json::Value = serde_json::from_slice(&diff_cmd_out.stdout).unwrap();
+    assert_eq!(diff_cmd_json["redacted"], true);
+    let patch_text = diff_cmd_json["patch"].as_str().unwrap();
+    assert!(patch_text.contains("[REDACTED:SECRET]"));
+    assert!(!patch_text.contains("cli-diff-secret-value-99"));
+}
+
+#[test]
+fn cli_explicit_mode_full_overrides_project_compressed_mode() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(
+        repo.path().join("repocontext.toml"),
+        "[pack]\nmode = \"compressed\"\nexclude_patterns = [\"repocontext.toml\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("main.rs"),
+        "fn main() { let full_body_marker = 12345; }\n",
+    )
+    .unwrap();
+
+    // Without --mode, repocontext.toml's compressed mode applies
+    let default_out = bin()
+        .arg("pack")
+        .arg(repo.path())
+        .args(["--quiet", "--no-tree"])
+        .output()
+        .unwrap();
+    assert!(default_out.status.success(), "{:?}", default_out);
+    let default_text = String::from_utf8_lossy(&default_out.stdout);
+    assert!(!default_text.contains("full_body_marker"));
+
+    // Explicit --mode full must override repocontext.toml
+    let full_out = bin()
+        .arg("pack")
+        .arg(repo.path())
+        .args(["--mode", "full", "--quiet", "--no-tree"])
+        .output()
+        .unwrap();
+    assert!(full_out.status.success(), "{:?}", full_out);
+    let full_text = String::from_utf8_lossy(&full_out.stdout);
+    assert!(full_text.contains("full_body_marker"));
+}
