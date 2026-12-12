@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo. Sin cambios de código todavía.
-**Progreso:** 5 / 25 tareas · Fase 0: 4/10 · Fase 1: 1/10 · Fase 2: 0/5 (F2-04 parcial: PHP)
+**Progreso:** 6 / 25 tareas · Fase 0: 4/10 · Fase 1: 2/10 · Fase 2: 0/5 (F2-04 parcial: PHP)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -272,13 +272,19 @@ comportamiento internos, con tests de caracterización antes.
     `collect_git_diff_truncates_large_patches_without_failing` (diff de 2 MiB, tope 4 KiB).
     La medición de RSS no se ejecutó.
 
-- [ ] **F1-02 · P1 + C1 · Ranking antes de reservar bytes y lectura incremental**
+- [x] **F1-02 · P1 + C1 · Ranking antes de reservar bytes y lectura incremental**
   - Archivos: `inspect.rs` (`prepare_repository`, `discover_filtered_files`).
   - Acción: puntuar por metadatos (ruta, lenguaje, tamaño) antes de consumir `max_total_bytes`; leer
     hasta el presupuesto con un tope de pre-lectura (p. ej. 2×); ordenar la salida por ruta al final.
   - Aceptación: un archivo relevante al final del orden alfabético no se descarta con tope ajustado;
     `max_tokens` pequeño no fuerza leer todo el repo.
   - Verificación: test de relevancia con tope de bytes + medición con repo sintético.
+  - **Evidencia 2026-12-12:** los candidatos se ordenan con `metadata_relevance` (ruta + lenguaje,
+    sin leer contenido) antes de reservar `max_total_bytes`. Con `max_tokens` se lee hasta
+    `2× max_tokens` estimado (`bytes/4`); el resto se omite con motivo "pre-lectura". Tests
+    `ranking_happens_before_the_byte_budget_is_reserved` y
+    `tight_token_budget_stops_reading_after_the_pre_read_cap`. La salida sigue ordenada por ruta.
+    La medición de RSS/tiempo con repo sintético no se ejecutó.
 
 - [ ] **F1-03 · P4 · Canonicalizar la raíz una sola vez**
   - Archivos: `security.rs`, `inspect.rs`.
@@ -422,6 +428,9 @@ API compatible o versionada; CI verde en la matriz.
   duro; el hijo se termina al exceder y el parche se marca `truncated`, descartando el registro
   parcial antes de redactar. Tests de tope y de diff de 2 MiB con presupuesto de 4 KiB.
   Medición de RSS pendiente (no ejecutada). Estado: 5/25 tareas (contadores corregidos).
+- **2026-12-12:** F1-02 cerrada. Ranking por metadatos antes de reservar bytes y tope de
+  pre-lectura `2× max_tokens` con motivo de omisión explícito; tests de relevancia con tope de 40
+  bytes y de presupuesto de 50 tokens sobre 20 archivos. Estado: 6/25 tareas.
 
 ---
 

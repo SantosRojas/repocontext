@@ -74,6 +74,74 @@ fn project_include_patterns_cannot_reenable_build_dirs() {
 }
 
 #[test]
+fn ranking_happens_before_the_byte_budget_is_reserved() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("aaa_dump.txt"), "d".repeat(30)).unwrap();
+    fs::write(
+        repo.path().join("zzz_lib.rs"),
+        "pub fn relevant() {}\n// filler\n",
+    )
+    .unwrap();
+    let config = PackConfig {
+        max_total_bytes: 40,
+        max_file_bytes: 1024,
+        ..PackConfig::default()
+    };
+    let result = pack_repository(repo.path().to_str().unwrap(), None, config).unwrap();
+    assert!(result.content.contains("zzz_lib.rs"));
+    assert!(result.content.contains("relevant"));
+    assert!(!result.content.contains("aaa_dump.txt"));
+    assert!(
+        result
+            .report
+            .omitted
+            .iter()
+            .any(|entry| entry.path == "aaa_dump.txt"),
+        "{:?}",
+        result.report.omitted
+    );
+}
+
+#[test]
+fn tight_token_budget_stops_reading_after_the_pre_read_cap() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(
+        repo.path().join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    for index in 0..20 {
+        fs::write(
+            repo.path().join(format!("data{index:02}.txt")),
+            "x".repeat(4096),
+        )
+        .unwrap();
+    }
+    let overrides = PackOverrides {
+        max_tokens: Some(50),
+        include_tree: Some(false),
+        ..PackOverrides::default()
+    };
+    let result =
+        pack_repository_with_overrides(repo.path().to_str().unwrap(), None, overrides).unwrap();
+    assert!(result.content.contains("[package]"));
+    assert!(
+        result
+            .report
+            .omitted
+            .iter()
+            .any(|entry| entry.reason.contains("pre-lectura")),
+        "{:?}",
+        result.report.omitted
+    );
+    assert!(
+        result.report.included_files <= 1,
+        "included {} files",
+        result.report.included_files
+    );
+}
+
+#[test]
 fn aggregate_read_budget_is_enforced_before_content_loading() {
     let repo = tempfile::tempdir().unwrap();
     fs::write(repo.path().join("a.txt"), "1234").unwrap();

@@ -199,8 +199,21 @@ fn prepare_repository(
             "archivo sensible (secretos/credenciales)",
         );
     }
+    // Rank by metadata before reserving read/byte budgets. Otherwise a relevant file
+    // that the walker visits late (or that sorts late) is dropped before its score is
+    // known. The final token allocation still re-ranks with real token counts.
+    let mut discovered = discovered;
+    discovered.sort_by(|a, b| {
+        metadata_relevance(b)
+            .cmp(&metadata_relevance(a))
+            .then_with(|| a.relative.cmp(&b.relative))
+    });
     let mut candidates = Vec::new();
     let mut reserved_bytes = 0_u64;
+    let mut estimated_read_tokens = 0_usize;
+    let pre_read_budget = effective
+        .max_tokens
+        .map(|tokens| tokens.saturating_mul(2).max(1));
     for file in discovered {
         if should_skip_lockfile(&file.relative, &effective) {
             report.omitted_files += 1;
@@ -237,7 +250,20 @@ fn prepare_repository(
             );
             continue;
         }
+        if let Some(budget) = pre_read_budget
+            && estimated_read_tokens >= budget
+        {
+            report.omitted_files += 1;
+            push_omitted(
+                &mut report,
+                &file.relative,
+                "excede el tope de pre-lectura de max_tokens",
+            );
+            continue;
+        }
         reserved_bytes = reserved_bytes.saturating_add(file.bytes);
+        estimated_read_tokens =
+            estimated_read_tokens.saturating_add(estimated_tokens_for_bytes(file.bytes));
         candidates.push(file);
     }
 
@@ -1499,7 +1525,21 @@ fn metadata_from_resolved(
 /// This is intentionally deterministic and cheap: manifests and READMEs at the root,
 /// language entrypoints and source files dominate; tests, vendored code, lock files and
 /// generated/minified artifacts are deprioritized.
+fn estimated_tokens_for_bytes(bytes: u64) -> usize {
+    // Conservative pre-read estimate: most source text is 3-4 bytes per token. The
+    // 2x max_tokens budget keeps this from becoming a hard limit on the real count.
+    (bytes as usize).div_ceil(4)
+}
+
+fn metadata_relevance(file: &DiscoveredFile) -> i64 {
+    path_relevance(&file.relative, &language_from_path(&file.absolute), 0)
+}
+
 fn relevance_score(file: &LoadedFile) -> i64 {
+    path_relevance(&file.discovered.relative, &file.language, file.tokens)
+}
+
+fn path_relevance(path: &str, language: &str, tokens: usize) -> i64 {
     const ROOT_DOCS: &[&str] = &[
         "readme.md",
         "readme.rst",
@@ -1547,7 +1587,6 @@ fn relevance_score(file: &LoadedFile) -> i64 {
         "main.swift",
     ];
 
-    let path = file.discovered.relative.as_str();
     let lower = path.to_ascii_lowercase();
     let name = lower.rsplit('/').next().unwrap_or(lower.as_str());
     let depth = lower.matches('/').count() as i64;
@@ -1563,7 +1602,7 @@ fn relevance_score(file: &LoadedFile) -> i64 {
     if ENTRYPOINTS.contains(&name) {
         score += 300;
     }
-    score += match file.language.as_str() {
+    score += match language {
         "Rust" | "Python" | "JavaScript" | "TypeScript" | "Go" | "Java" | "Kotlin" | "C#" | "C"
         | "C++" | "PHP" | "Ruby" | "Swift" => 120,
         "Markdown" => 70,
@@ -1610,7 +1649,7 @@ fn relevance_score(file: &LoadedFile) -> i64 {
         score -= 250;
     }
     // Gently prefer token-efficient files when every other signal ties.
-    score -= (file.tokens / 2000) as i64;
+    score -= (tokens / 2000) as i64;
     score
 }
 

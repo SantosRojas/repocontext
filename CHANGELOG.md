@@ -6,6 +6,9 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 ## [Unreleased]
 
+### Changed
+- **Selección por relevancia antes de leer**: `pack` ordena los candidatos por ruta y lenguaje antes de reservar `max_total_bytes`, y limita la lectura a `2× max_tokens` estimados cuando hay presupuesto de tokens. La salida sigue ordenada por ruta.
+
 ### Added
 - **Búsqueda, listado y lectura por rangos** (`search_repository`, `list_repository_files`, `read_file_range` en `repocontext-core`; comandos CLI `search`, `list`, `read-range`; tools MCP `search_repository`, `list_files`, `read_file_range`):
   - Búsqueda literal o regex con límites de consulta, memoria de regex, resultados y `max_total_bytes`, siempre con redacción de secretos.
