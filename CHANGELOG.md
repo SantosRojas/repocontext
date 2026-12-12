@@ -18,6 +18,7 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 - **Salida determinista** (`--deterministic` en `pack`, `tree` y `audit`; `deterministic` en MCP y `PackConfig`) omitiendo `analyzed_at`.
 - **Reporte detallado de archivos omitidos** (`report.omitted` con `path` y `reason`, incluyendo archivos sensibles descartados durante el recorrido).
 - **5 nuevas gramáticas Tree-sitter** para compresión AST y `outline`: **Go, Java, C#, C y C++** (10 lenguajes con AST real en total).
+- **Gramática Tree-sitter para PHP** en compresión AST y `outline`: `namespace`, `use`, interfaces, traits, enums con casos, constantes, propiedades, constructores con promoción y métodos (11 lenguajes con AST real en total).
 - **Mejoras orientadas a agentes de IA (Antigravity, OpenCode, Claude Code)**:
   - **Coordenadas de línea y miembros en `outline`/`compressed`**: cada símbolo incluye rango `[Linicio-Lfin]` y `items` estructurados (`start_line`, `end_line`, `kind`, `depth`), conserva campos de structs/interfaces y variantes de enums, y corrige funciones flecha multilínea en JS/TS y `type_spec` en Go.
   - **Nuevas tools MCP y CLI**: `list_roots`, `read_files` (lectura por lotes hasta 50 items) y `git_diff` / `repocontext diff` (parches unificados redactados), además de soporte `source` + `revision` remoto en `read_filtered_file`, `read_file_range` y `extract_symbols_outline`.

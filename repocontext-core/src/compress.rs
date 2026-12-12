@@ -125,6 +125,7 @@ fn language_for_extension(ext: &str) -> Option<Language> {
         "rs" => Some(tree_sitter_rust::LANGUAGE.into()),
         "py" | "pyi" => Some(tree_sitter_python::LANGUAGE.into()),
         "js" | "jsx" | "mjs" | "cjs" => Some(tree_sitter_javascript::LANGUAGE.into()),
+        "php" => Some(tree_sitter_php::LANGUAGE_PHP.into()),
         "ts" => Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
         "tsx" => Some(tree_sitter_typescript::LANGUAGE_TSX.into()),
         "go" => Some(tree_sitter_go::LANGUAGE.into()),
@@ -267,6 +268,7 @@ fn collect_symbols(
             | "struct_declaration"
             | "record_declaration"
             | "interface_declaration"
+            | "trait_declaration"
             | "enum_declaration"
             | "annotation_type_declaration"
             | "namespace_declaration"
@@ -288,6 +290,7 @@ fn collect_symbols(
                 | "enum_constant"
                 | "enum_member_declaration"
                 | "enum_assignment"
+                | "enum_case"
                 | "event_field_declaration"
                 | "index_signature"
         );
@@ -305,6 +308,7 @@ fn collect_symbols(
             | "preproc_def"
             | "preproc_function_def"
             | "use_declaration"
+            | "namespace_use_declaration"
             | "using_directive"
             | "import_statement"
             | "import_from_statement"
@@ -395,6 +399,7 @@ fn collect_container_children(
                 | "enum_constant"
                 | "enum_member_declaration"
                 | "enum_assignment"
+                | "enum_case"
                 | "event_field_declaration"
                 | "index_signature"
         );
@@ -525,6 +530,7 @@ fn semantic_kind(node_kind: &str) -> &'static str {
         }
         "enum_item" | "enum_specifier" | "enum_declaration" => "enum",
         "trait_item" | "interface_declaration" => "interface",
+        "trait_declaration" => "trait",
         "class_definition"
         | "class_declaration"
         | "abstract_class_declaration"
@@ -546,8 +552,10 @@ fn semantic_kind(node_kind: &str) -> &'static str {
         | "enumerator"
         | "enum_constant"
         | "enum_member_declaration"
-        | "enum_assignment" => "variant",
+        | "enum_assignment"
+        | "enum_case" => "variant",
         "use_declaration"
+        | "namespace_use_declaration"
         | "using_directive"
         | "import_statement"
         | "import_from_statement"
@@ -1184,6 +1192,104 @@ public:
                 .iter()
                 .any(|s| s.contains("internal_cpp_marker"))
         );
+    }
+
+    #[test]
+    fn php_outline_uses_tree_sitter_and_omits_bodies() {
+        let source = r#"<?php
+
+namespace App\Billing;
+
+use App\Contracts\Payable;
+
+interface Payable
+{
+    public function charge(string $id): bool;
+}
+
+trait Loggable
+{
+    public function log(string $message): void
+    {
+        $internal_trait_marker = $message;
+    }
+}
+
+enum Status: string
+{
+    case Paid = 'paid';
+    case Pending = 'pending';
+}
+
+class Invoice implements Payable
+{
+    use Loggable;
+
+    public const VERSION = '1';
+
+    private string $id;
+
+    public function __construct(private string $customer)
+    {
+        $internal_ctor_marker = $this->customer;
+    }
+
+    public function charge(string $id): bool
+    {
+        $internal_php_marker = $id;
+        return $internal_php_marker !== '';
+    }
+}
+
+function helper(int $value): int
+{
+    $internal_fn_marker = $value;
+    return $internal_fn_marker;
+}
+"#;
+        let outline = extract_symbols_outline(Path::new("Invoice.php"), source);
+        assert!(
+            outline.parser_used,
+            "PHP should use tree-sitter; symbols: {:?}",
+            outline.symbols
+        );
+        for expected in [
+            r"namespace App\Billing;",
+            r"use App\Contracts\Payable;",
+            "interface Payable",
+            "trait Loggable",
+            "enum Status",
+            "case Paid",
+            "case Pending",
+            "class Invoice implements Payable",
+            "use Loggable;",
+            "public const VERSION",
+            "private string $id;",
+            "public function __construct(private string $customer)",
+            "public function charge(string $id): bool",
+            "function helper(int $value): int",
+        ] {
+            assert!(
+                outline
+                    .symbols
+                    .iter()
+                    .any(|symbol| symbol.contains(expected)),
+                "missing {expected:?} in {:?}",
+                outline.symbols
+            );
+        }
+        for marker in [
+            "internal_trait_marker",
+            "internal_ctor_marker",
+            "internal_php_marker",
+            "internal_fn_marker",
+        ] {
+            assert!(
+                !outline.symbols.iter().any(|symbol| symbol.contains(marker)),
+                "body leaked {marker}: {:?}",
+                outline.symbols
+            );
+        }
     }
 
     #[test]
