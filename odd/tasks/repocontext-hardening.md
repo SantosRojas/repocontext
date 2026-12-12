@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (Ã¡rbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo. Sin cambios de cÃ³digo todavÃ­a.
-**Progreso:** 11 / 25 tareas Â· Fase 0: 9/10 Â· Fase 1: 2/10 Â· Fase 2: 0/5 (F2-04 parcial: PHP)
+**Progreso:** 12 / 25 tareas Â· Fase 0: 10/10 Â· Fase 1: 2/10 Â· Fase 2: 0/5 (F2-04 parcial: PHP)
 
 > Este documento es la fuente de verdad del avance. El diagnÃ³stico estÃ¡ congelado a la base `fca700c`;
 > las propuestas y la implementaciÃ³n se actualizan aquÃ­. No se borran entradas: se aÃ±aden.
@@ -257,7 +257,7 @@ NingÃºn cambio de API pÃºblica.
     prohÃ­ba rutas absolutas en tools/resources y en `metadata.source`.
   - VerificaciÃ³n: tests MCP de `list_roots` y del resource.
   - **Evidencia 2026-12-12:** `RootSummary` cambiado a `index`, `name`, `root_id` (opaco);
-    `repocontext://roots` serializa solo `root_id`. Sin rutas absolutas en salida pÃºblica. Estado: 11/25 tareas.
+    `repocontext://roots` serializa solo `root_id`. Sin rutas absolutas en salida pÃºblica. Estado: 11/25 tareas.\n- **2026-12-12:** F0-10 cerrada. Metadatos escapados en Markdown y texto; backticks y newlines no rompen la salida. Tests de escape y de integración. Estado: 12/25 tareas.
 
 - [ ] **F0-10 Â· S9 Â· Escapar metadatos en Markdown/texto**
   - Archivos: `format.rs`.
@@ -447,7 +447,7 @@ API compatible o versionada; CI verde en la matriz.
   MediciÃ³n de RSS pendiente (no ejecutada). Estado: 5/25 tareas (contadores corregidos).
 - **2026-12-12:** F1-02 cerrada. Ranking por metadatos antes de reservar bytes y tope de
   pre-lectura `2Ã— max_tokens` con motivo de omisiÃ³n explÃ­cito; tests de relevancia con tope de 40
-  bytes y de presupuesto de 50 tokens sobre 20 archivos. Estado: 6/25 tareas.\n- **2026-12-12:** F0-05 cerrada. \\\--ref\\\\ en local devuelve error con mensaje accionable; PackReport\n  expone omitted_truncated con warning al superar 512 omitidos. Tests unitarios, de integración y\n  CLI. Estado: 7/25 tareas.\n- **2026-12-12:** F0-06 cerrada. Metadatos workspace (epository, documentation), omitted_truncated\n  en LIMITATIONS.md, --deterministic ya documentado. Sin warnings de cargo package. Estado: 8/25 tareas.\n- **2026-12-12:** F0-07 cerrada. CI GitHub Actions creada (fmt, clippy, test Linux/Windows, MCP stdout purity). Estado: 9/25 tareas.\n- **2026-12-12:** F0-08 cerrada. orbid(unsafe_code) en core/mcp/cli; errores MCP saneados (sin rutas absolutas). Estado: 10/25 tareas.\n- **2026-12-12:** F0-09 cerrada. RootSummary usa oot_id opaco; resource epocontext://roots no expone rutas absolutas. Estado: 11/25 tareas.\n\n---
+  bytes y de presupuesto de 50 tokens sobre 20 archivos. Estado: 6/25 tareas.\n- **2026-12-12:** F0-05 cerrada. \\\--ref\\\\ en local devuelve error con mensaje accionable; PackReport\n  expone omitted_truncated con warning al superar 512 omitidos. Tests unitarios, de integración y\n  CLI. Estado: 7/25 tareas.\n- **2026-12-12:** F0-06 cerrada. Metadatos workspace (epository, documentation), omitted_truncated\n  en LIMITATIONS.md, --deterministic ya documentado. Sin warnings de cargo package. Estado: 8/25 tareas.\n- **2026-12-12:** F0-07 cerrada. CI GitHub Actions creada (fmt, clippy, test Linux/Windows, MCP stdout purity). Estado: 9/25 tareas.\n- **2026-12-12:** F0-08 cerrada. orbid(unsafe_code) en core/mcp/cli; errores MCP saneados (sin rutas absolutas). Estado: 10/25 tareas.\n- **2026-12-12:** F0-09 cerrada. RootSummary usa oot_id opaco; resource epocontext://roots no expone rutas absolutas. Estado: 11/25 tareas.\n- **2026-12-12:** F0-10 cerrada. Metadatos escapados en Markdown y texto; backticks y newlines no rompen la salida. Tests de escape y de integración. Estado: 12/25 tareas.\n\n---
 
 ## 7. VerificaciÃ³n pendiente (no ejecutada en este entorno)
 
@@ -464,4 +464,7 @@ API compatible o versionada; CI verde en la matriz.
 
 Ejecutar **F0-01 + F0-02** (redacciÃ³n y `.git/config`) con tests de regresiÃ³n, y anotar evidencia aquÃ­
 antes de pasar a F0-03. No se abre nada mÃ¡s hasta que esas dos tareas estÃ©n en `[x]`.
+
+
+
 

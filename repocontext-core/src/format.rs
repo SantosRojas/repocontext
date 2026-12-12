@@ -114,11 +114,11 @@ fn render_markdown(
     let _ = write!(
         out,
         "# Repository context: {}\n\n- Source: `{}`\n- Analyzed: `{}`\n- Mode: `{}`\n- Commit: `{}`\n- Included files: {}\n- Omitted files: {}\n- Estimated tokens: {}\n\n",
-        metadata.name,
-        metadata.source,
-        metadata.analyzed_at,
+        markdown_escape_inline(&metadata.name),
+        markdown_escape_inline(&metadata.source),
+        markdown_escape_inline(&metadata.analyzed_at),
         mode_name(metadata.mode),
-        metadata.commit.as_deref().unwrap_or("unknown"),
+        markdown_escape_inline(metadata.commit.as_deref().unwrap_or("unknown")),
         report.included_files,
         report.omitted_files,
         report.estimated_tokens
@@ -158,11 +158,11 @@ fn render_text(
     let _ = write!(
         out,
         "REPOSITORY: {}\nSOURCE: {}\nANALYZED: {}\nMODE: {}\nCOMMIT: {}\nFILES: {} (omitted: {})\nTOKENS: {}\n\n",
-        metadata.name,
-        metadata.source,
-        metadata.analyzed_at,
+        text_escape(&metadata.name),
+        text_escape(&metadata.source),
+        text_escape(&metadata.analyzed_at),
         mode_name(metadata.mode),
-        metadata.commit.as_deref().unwrap_or("unknown"),
+        text_escape(metadata.commit.as_deref().unwrap_or("unknown")),
         report.included_files,
         report.omitted_files,
         report.estimated_tokens
@@ -263,6 +263,17 @@ fn is_xml10_char(ch: char) -> bool {
         ch as u32,
         0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
     )
+}
+
+/// Escape text for use inside markdown backticks/code fences or inline code.
+/// Replaces backticks with their Unicode fullwidth variant to avoid breaking fences.
+fn markdown_escape_inline(input: &str) -> String {
+    input.replace(['\n', '\r'], " ").replace('`', "\u{FF60}")
+}
+
+/// Escape text for plain text output. Replaces newlines with spaces.
+fn text_escape(input: &str) -> String {
+    input.replace(['\n', '\r'], " ")
 }
 
 fn markdown_fence(content: &str) -> String {
@@ -425,5 +436,58 @@ mod tests {
         assert_eq!(parsed["files"][0]["path"], "src/lib.rs");
         assert_eq!(parsed["files"][0]["language"], "Rust");
         assert_eq!(parsed["files"][0]["content"], "pub fn ok() {}\n");
+    }
+
+    #[test]
+    fn markdown_escape_inline_replaces_backticks_and_newlines() {
+        assert_eq!(markdown_escape_inline("hello`world"), "hello\u{FF60}world");
+        assert_eq!(markdown_escape_inline("line1\nline2"), "line1 line2");
+        // \r\n becomes two spaces since both are replaced
+        assert_eq!(markdown_escape_inline("hello\r\nworld"), "hello  world");
+    }
+
+    #[test]
+    fn text_escape_replaces_newlines() {
+        assert_eq!(text_escape("line1\nline2"), "line1 line2");
+        // \r\n becomes two spaces since both are replaced
+        assert_eq!(text_escape("hello\r\nworld"), "hello  world");
+    }
+
+    #[test]
+    fn markdown_metadata_escapes_backticks_and_newlines() {
+        let metadata = RepositoryMetadata {
+            name: "repo`name".into(),
+            source: "source\nwith\nnewlines".into(),
+            revision: None,
+            commit: Some("commit`hash".into()),
+            branch: Some("main".into()),
+            analyzed_at: "2024-01-01T00:00:00Z".into(),
+            mode: PackMode::Full,
+        };
+        let report = PackReport::default();
+        let output = render(OutputFormat::Markdown, &metadata, &report, "", &[]);
+        assert!(output.contains("repo\u{FF60}name"));
+        assert!(output.contains("source with newlines"));
+        assert!(output.contains("commit\u{FF60}hash"));
+    }
+
+    #[test]
+    fn text_metadata_escapes_newlines() {
+        let metadata = RepositoryMetadata {
+            name: "repo".into(),
+            source: "source\nwith\nnewlines".into(),
+            revision: None,
+            commit: Some("commit".into()),
+            branch: Some("main".into()),
+            analyzed_at: "2024-01-01T00:00:00Z".into(),
+            mode: PackMode::Full,
+        };
+        let report = PackReport::default();
+        let output = render(OutputFormat::Text, &metadata, &report, "", &[]);
+        assert!(output.contains("SOURCE: source with newlines"));
+        // Check that metadata section (first 7 lines) has no literal newlines in values
+        let metadata_section = output.lines().take(7).collect::<Vec<_>>().join("\n");
+        assert!(metadata_section.contains("SOURCE: source with newlines"));
+        assert!(!metadata_section.contains("SOURCE: source\nwith\nnewlines"));
     }
 }
