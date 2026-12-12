@@ -30,6 +30,50 @@ fn local_pack_obeys_gitignore_secret_exclusions_and_redaction() {
 }
 
 #[test]
+fn project_include_patterns_cannot_reenable_build_dirs() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::create_dir_all(repo.path().join("src")).unwrap();
+    fs::create_dir_all(repo.path().join("target/debug")).unwrap();
+    fs::create_dir_all(repo.path().join("node_modules/pkg")).unwrap();
+    fs::write(repo.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(
+        repo.path().join("target/debug/artifact.rs"),
+        "pub fn artifact() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("node_modules/pkg/index.js"),
+        "module.exports = 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("repocontext.toml"),
+        "[pack]\ninclude_patterns = [\"**/*\"]\nexclude_patterns = [\"repocontext.toml\"]\n",
+    )
+    .unwrap();
+
+    let project =
+        pack_repository(repo.path().to_str().unwrap(), None, PackConfig::default()).unwrap();
+    assert!(project.content.contains("src/main.rs"));
+    assert!(!project.content.contains("target/debug/artifact.rs"));
+    assert!(!project.content.contains("node_modules/pkg/index.js"));
+    assert_eq!(project.report.included_files, 1);
+
+    // Includes supplied by the operator keep their explicit bypass.
+    let operator = pack_repository(
+        repo.path().to_str().unwrap(),
+        None,
+        PackConfig {
+            include_patterns: vec!["**/*".to_owned()],
+            ..PackConfig::default()
+        },
+    )
+    .unwrap();
+    assert!(operator.content.contains("target/debug/artifact.rs"));
+    assert!(operator.content.contains("node_modules/pkg/index.js"));
+}
+
+#[test]
 fn aggregate_read_budget_is_enforced_before_content_loading() {
     let repo = tempfile::tempdir().unwrap();
     fs::write(repo.path().join("a.txt"), "1234").unwrap();

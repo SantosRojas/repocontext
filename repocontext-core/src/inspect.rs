@@ -15,7 +15,10 @@ use crate::{
     git::{RepoSource, changed_files_since, collect_git_diff, resolve_source, validate_diff_base},
     security::{SecretScanner, ensure_within_root, is_sensitive_path},
     tokens::TokenCounter,
-    walker::{DiscoveredFile, discover_files, is_lockfile_name},
+    walker::{
+        DiscoveredFile, discover_files, is_lockfile_name,
+        project_include_targets_default_build_dirs,
+    },
 };
 
 struct LoadedFile {
@@ -145,6 +148,26 @@ impl ConfigInput {
     }
 }
 
+/// Load `repocontext.toml` and drop project include patterns that would re-enable
+/// default build/dependency directories (`target/`, `node_modules/`, ...).
+///
+/// The project file is untrusted: `include_patterns = ["**/*"]` must not defeat the
+/// walker's default exclusions. Operator-supplied includes are handled separately and
+/// keep their explicit bypass.
+fn load_project_config_for_walk(root: &Path) -> Result<Option<crate::ProjectConfig>> {
+    let Some(mut config) = crate::load_project_config(root)? else {
+        return Ok(None);
+    };
+    let mut kept = Vec::with_capacity(config.pack.include_patterns.len());
+    for pattern in std::mem::take(&mut config.pack.include_patterns) {
+        if !project_include_targets_default_build_dirs(root, &pattern)? {
+            kept.push(pattern);
+        }
+    }
+    config.pack.include_patterns = kept;
+    Ok(Some(config))
+}
+
 fn prepare_repository(
     source: &str,
     revision: Option<String>,
@@ -153,7 +176,7 @@ fn prepare_repository(
     let started = Instant::now();
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
     let root = &resolved.path;
-    let project_config = crate::load_project_config(root)?;
+    let project_config = load_project_config_for_walk(root)?;
     let custom_secret_patterns = project_config
         .as_ref()
         .map(|c| c.secrets.custom_patterns.clone())
@@ -541,7 +564,7 @@ fn get_project_tree_inner(
 ) -> Result<ProjectTree> {
     let started = Instant::now();
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
-    let project_config = crate::load_project_config(&resolved.path)?;
+    let project_config = load_project_config_for_walk(&resolved.path)?;
     let effective = input.resolve(project_config.as_ref())?;
     let (files, warnings, _sensitive) = discover_filtered_files(&resolved.path, &effective)?;
     let total_bytes = files
@@ -810,7 +833,7 @@ pub fn search_repository(
     let max_results = options.max_results.clamp(1, 1000);
     let context_lines = options.context_lines.min(10);
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
-    let project_config = crate::load_project_config(&resolved.path)?;
+    let project_config = load_project_config_for_walk(&resolved.path)?;
     let effective = ConfigInput::Overrides(overrides).resolve(project_config.as_ref())?;
     let custom_patterns = project_config
         .as_ref()
@@ -1004,7 +1027,7 @@ pub fn list_repository_files(
     }
     let limit = limit.min(100_000);
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
-    let project_config = crate::load_project_config(&resolved.path)?;
+    let project_config = load_project_config_for_walk(&resolved.path)?;
     let effective = ConfigInput::Overrides(overrides).resolve(project_config.as_ref())?;
     let (files, warnings, _sensitive) = discover_filtered_files(&resolved.path, &effective)?;
     let total_bytes = files
@@ -1262,7 +1285,7 @@ pub fn outline_repository(
     }
     let limit = limit.clamp(1, 200);
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
-    let project_config = crate::load_project_config(&resolved.path)?;
+    let project_config = load_project_config_for_walk(&resolved.path)?;
     let effective = ConfigInput::Overrides(overrides).resolve(project_config.as_ref())?;
     let custom_patterns = project_config
         .as_ref()
@@ -1313,7 +1336,7 @@ pub fn diff_repository(
 ) -> Result<DiffResult> {
     let max_bytes = max_bytes.clamp(1024, 1024 * 1024);
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
-    let project_config = crate::load_project_config(&resolved.path)?;
+    let project_config = load_project_config_for_walk(&resolved.path)?;
     let custom_patterns = project_config
         .as_ref()
         .map(|config| config.secrets.custom_patterns.clone())

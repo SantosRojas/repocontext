@@ -8,7 +8,7 @@
 - **Rutas:** canonicalización y validación de pertenencia a raíz; los enlaces simbólicos se rechazan en lectura individual.
 - **Archivos sensibles:** se excluyen `.env*`, claves privadas, certificados, credenciales habituales y directorios como `.git`, `.ssh`, `.aws`, `.azure`, `.kube`, `.docker` y `.terraform`.
 - **Secretos:** redacción de patrones frecuentes de tokens, llaves, credenciales y cadenas de conexión, incluidas cabeceras `Authorization`/`Proxy-Authorization` con esquemas `Basic`, `Bearer`, `Token` y `NTLM`. Se admiten patrones personalizados en `repocontext.toml`, con límites de tamaño, rechazo de coincidencias vacías y expansión de salida acotada.
-- **Configuración no confiable:** `repocontext.toml` y `.repocontextignore` se leen con límite de 64 KiB; el archivo TOML debe ser regular y no un symlink.
+- **Configuración no confiable:** `repocontext.toml` y `.repocontextignore` se leen con límite de 64 KiB; el archivo TOML debe ser regular y no un symlink. Los `include_patterns` del proyecto que podrían reactivar directorios excluidos por defecto (`target/`, `node_modules/`, etc.) se ignoran; solo un `--include` explícito del operador conserva ese bypass.
 - **MCP seguro por defecto:** nunca permite desactivar redacción ni incluir archivos ignorados desde el agente.
 - **Límites:** cantidad máxima de archivos, bytes por archivo, bytes agregados, tokens y bytes de lectura individual.
 - **Remotos:** HTTPS/SSH solamente; sin credenciales en URL; sin submódulos; validación de destino contra IP locales/privadas/reservadas con allowlist exacta para Git privado.

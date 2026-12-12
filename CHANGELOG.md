@@ -39,6 +39,7 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 - **Plantillas `.env`**: `.env.example`, `.env.sample`, `.env.template` y `.env.dist` se incluyen por defecto; `.env` reales y variantes de entorno continúan bloqueados.
 
 ### Fixed
+- **`include_patterns` del proyecto no reactivan `target/` ni `node_modules/`**: los patrones de `repocontext.toml` que podrían incluir directorios excluidos por defecto se descartan; un `--include` explícito del operador mantiene el bypass.
 - **`stderr` de Git drenado hasta EOF**: los comandos con salida extensa ya no pueden bloquearse ni fallar por `EPIPE`; solo se retienen los primeros 64 KiB para el mensaje de error.
 - **Redacción de secretos con puntuación de código**: valores como `hunter2(super)api`, `abc<def>ghij`, `a::bcdefghij` o `ab(cd)efghij` ya no se omiten por contener `()`, `<>` o `::`; solo se conservan placeholders (`${...}`, `{{...}}`, `<UPPER>`, `$VAR`), tipos (`Option<String>`, `String`) y lecturas de runtime (`env::var`, `os.getenv`, `get_password()`).
 - **Cabeceras `Authorization` y estado Git**: se redactan `Basic`, `Token` y `NTLM` además de `Bearer`; `.git/**` queda bloqueado en lectura individual y por lotes.

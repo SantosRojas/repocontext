@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo. Sin cambios de código todavía.
-**Progreso:** 3 / 23 tareas · Fase 0: 3/9 · Fase 1: 0/9 · Fase 2: 0/5 (F2-04 parcial: PHP)
+**Progreso:** 4 / 23 tareas · Fase 0: 4/9 · Fase 1: 0/9 · Fase 2: 0/5 (F2-04 parcial: PHP)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -197,13 +197,19 @@ Ningún cambio de API pública.
     escenario EPIPE requiere >64 KiB de `stderr`, que Git no emite de forma determinista en un repo
     de fixture.
 
-- [ ] **F0-04 · S7 · El proyecto no puede reactivar `target/` ni `node_modules/`**
+- [x] **F0-04 · S7 · El proyecto no puede reactivar `target/` ni `node_modules/`**
   - Archivos: `inspect.rs` (`merge_overrides_with_project`, `apply_project_config`), `walker.rs`.
   - Acción: no heredar `include_patterns` del repo, o filtrarlos para que nunca anulen
     `DEFAULT_BUILD_AND_DEP_DIRS`; el bypass, si existe, solo por flag del operador.
   - Aceptación: repo con `[pack] include_patterns = ["**/*"]` no incluye `target/debug/...` ni
     `node_modules/...`; un `--include` explícito del operador sí puede.
   - Verificación: test de integración con `**/*` (caso reproducido en la auditoría).
+  - **Evidencia 2026-12-12:** `load_project_config_for_walk` descarta patrones del proyecto que
+    coinciden (case-insensitive) con `DEFAULT_BUILD_AND_DEP_DIRS`; se aplica a pack, tree, search,
+    list y outline. Helpers `walker::project_include_targets_default_build_dirs` y test de
+    integración `project_include_patterns_cannot_reenable_build_dirs`. CLI reproducido: con
+    `**/*` en el TOML solo entra `src/main.rs`; con `--include "**/*"` entran también
+    `target/debug/artifact.rs` y `node_modules/pkg/index.js`.
 
 - [ ] **F0-05 · C5 + C8 · `--ref` local y `omitted_truncated`**
   - Archivos: `git.rs` (mensaje), `inspect.rs`, `model.rs`, `README.md`, `LIMITATIONS.md`.
@@ -398,6 +404,11 @@ API compatible o versionada; CI verde en la matriz.
 - **2026-12-12:** F0-03 cerrada. `drain_stderr` drena `stderr` hasta EOF reteniendo 64 KiB en
   `run_git` y `run_git_stdout_bytes`; tests de consumo completo y límite de retención.
   `cargo test --workspace` 79/79, `clippy -D warnings` y `fmt --check` verdes. Estado: 3/23 tareas.
+- **2026-12-12:** F0-04 cerrada. Los `include_patterns` de `repocontext.toml` que reactivarían
+  `target/`, `node_modules/` u otros directorios por defecto se descartan antes de resolver la
+  configuración, en pack/tree/search/list/outline. Bypass solo con `--include` del operador.
+  Test `project_include_patterns_cannot_reenable_build_dirs` y reproducción CLI.
+  `cargo test --workspace` 80/80, `clippy -D warnings` y `fmt --check` verdes. Estado: 4/23 tareas.
 
 ---
 

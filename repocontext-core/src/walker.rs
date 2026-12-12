@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use ignore::{
     WalkBuilder, WalkParallel, WalkState,
     gitignore::{Gitignore, GitignoreBuilder},
@@ -395,6 +395,46 @@ fn build_globset<'a>(root: &Path, patterns: impl Iterator<Item = &'a String>) ->
         }
     }
     builder.build().map_err(|e| Error::Config(e.to_string()))
+}
+
+/// Returns `true` when a project-supplied include pattern could match a directory
+/// that is skipped by default (`target/`, `node_modules/`, ...).
+///
+/// Patterns are matched case-insensitively because the default-directory guard in
+/// the walker lowercases directory names. Used to drop untrusted `repocontext.toml`
+/// includes so a repository cannot re-enable its own build output; operator-supplied
+/// includes never pass through this filter.
+pub(crate) fn project_include_targets_default_build_dirs(
+    root: &Path,
+    pattern: &str,
+) -> Result<bool> {
+    let trimmed = pattern.trim().replace('\\', "/");
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let mut builder = GlobSetBuilder::new();
+    let mut candidates = Vec::new();
+    if let Some(dir_prefix) = trimmed.strip_suffix('/') {
+        candidates.push(format!("{dir_prefix}/**"));
+    } else {
+        candidates.push(trimmed.clone());
+        // Mirror build_globset: a literal directory name also matches its contents.
+        let has_glob_meta = trimmed.contains(['*', '?', '[', '{']);
+        if !has_glob_meta && root.join(&trimmed).is_dir() {
+            candidates.push(format!("{trimmed}/**"));
+        }
+    }
+    for candidate in &candidates {
+        let glob = GlobBuilder::new(candidate)
+            .case_insensitive(true)
+            .build()
+            .map_err(|e| Error::Config(format!("glob '{pattern}': {e}")))?;
+        builder.add(glob);
+    }
+    let set = builder.build().map_err(|e| Error::Config(e.to_string()))?;
+    Ok(DEFAULT_BUILD_AND_DEP_DIRS
+        .iter()
+        .any(|dir| set.is_match(dir) || set.is_match(format!("{dir}/__probe"))))
 }
 
 #[cfg(test)]
