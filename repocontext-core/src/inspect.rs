@@ -638,12 +638,20 @@ fn push_report_warning(report: &mut PackReport, warning: String) {
 
 fn push_omitted(report: &mut PackReport, path: impl Into<String>, reason: impl Into<String>) {
     const MAX_OMITTED: usize = 512;
-    if report.omitted.len() < MAX_OMITTED {
-        report.omitted.push(crate::OmittedFile {
-            path: path.into(),
-            reason: reason.into(),
-        });
+    if report.omitted.len() >= MAX_OMITTED {
+        if !report.omitted_truncated {
+            report.omitted_truncated = true;
+            push_report_warning(
+                report,
+                format!("lista de archivos omitidos truncada en {MAX_OMITTED} entradas"),
+            );
+        }
+        return;
     }
+    report.omitted.push(crate::OmittedFile {
+        path: path.into(),
+        reason: reason.into(),
+    });
 }
 
 fn merge_overrides_with_project(

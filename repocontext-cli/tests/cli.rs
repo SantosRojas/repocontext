@@ -308,3 +308,22 @@ fn cli_explicit_mode_full_overrides_project_compressed_mode() {
     let full_text = String::from_utf8_lossy(&full_out.stdout);
     assert!(full_text.contains("full_body_marker"));
 }
+
+#[test]
+fn pack_rejects_ref_for_local_repository_with_actionable_error() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("a.txt"), "x").unwrap();
+
+    let output = bin()
+        .arg("pack")
+        .arg(repo.path())
+        .args(["--ref", "main"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("repositorios remotos"), "{stderr}");
+    assert!(stderr.contains("--changed-since"), "{stderr}");
+    assert!(!stderr.contains("origen remoto no permitido"), "{stderr}");
+}

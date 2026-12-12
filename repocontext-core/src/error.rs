@@ -8,6 +8,8 @@ pub enum Error {
     PathOutsideRoot(PathBuf),
     #[error("no se permite seguir enlaces simbólicos: {0}")]
     SymlinkNotAllowed(PathBuf),
+    #[error("argumento no válido: {0}")]
+    InvalidArgument(String),
     #[error("origen remoto no permitido: {0}")]
     InvalidRemote(String),
     #[error("falló Git: {0}")]

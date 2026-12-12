@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo. Sin cambios de código todavía.
-**Progreso:** 6 / 25 tareas · Fase 0: 4/10 · Fase 1: 2/10 · Fase 2: 0/5 (F2-04 parcial: PHP)
+**Progreso:** 7 / 25 tareas · Fase 0: 5/10 · Fase 1: 2/10 · Fase 2: 0/5 (F2-04 parcial: PHP)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -211,12 +211,18 @@ Ningún cambio de API pública.
     `**/*` en el TOML solo entra `src/main.rs`; con `--include "**/*"` entran también
     `target/debug/artifact.rs` y `node_modules/pkg/index.js`.
 
-- [ ] **F0-05 · C5 + C8 · `--ref` local y `omitted_truncated`**
+- [x] **F0-05 · C5 + C8 · `--ref` local y `omitted_truncated`**
   - Archivos: `git.rs` (mensaje), `inspect.rs`, `model.rs`, `README.md`, `LIMITATIONS.md`.
   - Acción: decidir y documentar `--ref` en local (recomendado: error claro que explique que solo
     aplica a remotos, o ignorarlo con warning); añadir `omitted_truncated: bool` y límite configurable.
   - Verificación: `cargo test -p repocontext-cli --test cli` con caso `pack <local> --ref`; JSON con
     `omitted_truncated`.
+  - **Evidencia 2026-12-12:** `RepoSource::parse` rechaza `--ref` en fuente local con
+    `InvalidArgument("--ref solo se admite para repositorios remotos; para un checkout local use --changed-since <ref>")`.
+    Test unitario `local_source_rejects_ref_with_actionable_message` y test CLI
+    `pack_rejects_ref_for_local_repository_with_actionable_error`. `PackReport` expone
+    `omitted_truncated: bool` que se marca cuando la lista supera 512 entradas y se emite warning.
+    Test `omitted_list_reports_truncation`.
 
 - [ ] **F0-06 · A6 + A9 + L7 · Metadatos y docs alineados**
   - Archivos: `Cargo.toml` de workspace y crates, `README.md`, `LIMITATIONS.md`, `CHANGELOG.md`.

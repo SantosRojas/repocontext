@@ -57,8 +57,8 @@ impl RepoSource {
             ))
         } else {
             if revision.is_some() {
-                return Err(Error::InvalidRemote(
-                    "--ref solo se admite para repositorios remotos".into(),
+                return Err(Error::InvalidArgument(
+                    "--ref solo se admite para repositorios remotos; para un checkout local use --changed-since <ref>".into(),
                 ));
             }
             Ok(Self::Local(PathBuf::from(value)))
@@ -1343,6 +1343,15 @@ mod tests {
         assert_eq!(complete_prefix(b"a\0b\0c", 0), b"a\0b\0");
         assert_eq!(complete_prefix(b"line\npartial", b'\n'), b"line\n");
         assert_eq!(complete_prefix(b"no separator", b'\n'), b"");
+    }
+
+    #[test]
+    fn local_source_rejects_ref_with_actionable_message() {
+        let error = RepoSource::parse("./repo", Some("main".to_owned())).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("repositorios remotos"), "{message}");
+        assert!(message.contains("--changed-since"), "{message}");
+        assert!(!message.contains("origen remoto no permitido"), "{message}");
     }
 
     #[test]

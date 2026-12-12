@@ -42,6 +42,8 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 - **Plantillas `.env`**: `.env.example`, `.env.sample`, `.env.template` y `.env.dist` se incluyen por defecto; `.env` reales y variantes de entorno continúan bloqueados.
 
 ### Fixed
+- **`--ref` en repositorios locales**: error claro (`--ref solo se admite para repositorios remotos; para un checkout local use --changed-since <ref>`) en lugar de "origen remoto no permitido".
+- **`omitted_truncated` en el reporte**: cuando la lista de archivos omitidos supera 512 entradas se marca la bandera y se emite un warning, en lugar de truncar silenciosamente.
 - **`git diff` acotado en memoria**: la salida se lee por streaming con tope `max_bytes + 64 KiB`; al superarse se termina Git y el parche se marca como truncado, descartando la última línea o ruta incompleta antes de redactar.
 - **`include_patterns` del proyecto no reactivan `target/` ni `node_modules/`**: los patrones de `repocontext.toml` que podrían incluir directorios excluidos por defecto se descartan; un `--include` explícito del operador mantiene el bypass.
 - **`stderr` de Git drenado hasta EOF**: los comandos con salida extensa ya no pueden bloquearse ni fallar por `EPIPE`; solo se retienen los primeros 64 KiB para el mensaje de error.

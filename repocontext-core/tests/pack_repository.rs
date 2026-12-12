@@ -74,6 +74,32 @@ fn project_include_patterns_cannot_reenable_build_dirs() {
 }
 
 #[test]
+fn omitted_list_reports_truncation() {
+    let repo = tempfile::tempdir().unwrap();
+    for index in 0..520 {
+        fs::write(repo.path().join(format!("f{index:03}.txt")), "x").unwrap();
+    }
+    let overrides = PackOverrides {
+        max_tokens: Some(1),
+        include_tree: Some(false),
+        ..PackOverrides::default()
+    };
+    let result =
+        pack_repository_with_overrides(repo.path().to_str().unwrap(), None, overrides).unwrap();
+    assert_eq!(result.report.omitted.len(), 512);
+    assert!(result.report.omitted_truncated);
+    assert!(
+        result
+            .report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("omitidos truncada")),
+        "{:?}",
+        result.report.warnings
+    );
+}
+
+#[test]
 fn ranking_happens_before_the_byte_budget_is_reserved() {
     let repo = tempfile::tempdir().unwrap();
     fs::write(repo.path().join("aaa_dump.txt"), "d".repeat(30)).unwrap();

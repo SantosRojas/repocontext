@@ -135,6 +135,9 @@ pub struct PackReport {
     /// Bounded list of omitted paths with the reason each was excluded.
     #[serde(default)]
     pub omitted: Vec<OmittedFile>,
+    /// True when `omitted` hit its 512-entry cap and more paths were dropped.
+    #[serde(default)]
+    pub omitted_truncated: bool,
     pub files: Vec<FileAudit>,
     pub warnings: Vec<String>,
 }
