@@ -13,11 +13,11 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 - **`omitted_truncated` flag** in `PackReport`: set to `true` when omitted list hits 512-entry cap with a warning.
 - **`--ref` actionable error** for local repositories: suggests `--changed-since` instead of confusing "remote not allowed".
 
-### Known Issues (from cargo deny / cargo audit)
-- **RUSTSEC-2026-0543**: `chrono` is unmaintained — consider migrating to `time` or `chrono-tz` in a future release.
-- **RUSTSEC-2026-0649 / 0650 / 0659**: `serde 1.0.229` has JSON deserialization vulnerabilities (stack overflow, validation bypass, non-UTF-8 error messages) — upgrade to `serde >= 1.0.230` when available.
-- Duplicate crates: `syn` (v2/v3), `hashbrown`, `foldhash`, `windows-sys` (0.61/0.101), `windows-link` — tracked for future consolidation.
-- Yanked: `serde 1.0.229`, `serde_core 1.0.229`, `serde_derive 1.0.229` — will be resolved by upgrading serde.
+### Fixed
+- **Git version check at startup**: `resolve_source` valida `git --version` >= 2.30.0 con mensaje accionable si Git no está instalado o es muy viejo.
+- **Plantillas `.env` sin redacción**: `.env.example`, `.env.sample`, `.env.template`, `.env.dist` se leen sin redacción de placeholders; `.env` real sigue bloqueado.
+- **Configuración unificada**: `build_effective_config` centraliza la precedencia (operador > proyecto > defaults) con límites siempre capeados; `include_ignored` y `redact_secrets` nunca delegados al proyecto.
+- **`read_file_range` por streaming**: `BufReader` + `take()` lee solo hasta `end_line` con tope de bytes; cuenta líneas totales con pase rápido separado; evita cargar archivos enteros para rangos pequeños.
 - **Canonicalización de raíz única**: `ensure_within_root_canonical` evita `canonicalize()` repetido en búsquedas, outlines y lecturas batch; usado en `search_repository`, `outline_repository`, `read_repo_files_batch`.
 - **Metadatos escapados en Markdown/texto**: campos `name`, `source`, `commit`, `analyzed_at` se escapan en `render_markdown` (backticks → fullwidth, newlines → espacio) y `render_text` (newlines → espacio) para evitar salida rota.
 - **`git diff` acotado en memoria**: la salida se lee por streaming con tope `max_bytes + 64 KiB`; al superarse se termina Git y el parche se marca como truncado, descartando la última línea o ruta incompleta antes de redactar.
