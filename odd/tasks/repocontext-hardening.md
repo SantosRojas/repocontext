@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo. Sin cambios de código todavía.
-**Progreso:** 2 / 23 tareas · Fase 0: 2/9 · Fase 1: 0/9 · Fase 2: 0/5 (F2-04 parcial: PHP)
+**Progreso:** 3 / 23 tareas · Fase 0: 3/9 · Fase 1: 0/9 · Fase 2: 0/5 (F2-04 parcial: PHP)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -186,10 +186,16 @@ Ningún cambio de API pública.
     `excludes_sensitive_files_and_directories` y `read_filtered_file_blocks_git_internal_state`
     (tempdir con `.git/config`). Prueba CLI: lectura bloqueada con `lectura bloqueada: archivo sensible`.
 
-- [ ] **F0-03 · S6 · Drenar `stderr` en `run_git_stdout_bytes`**
+- [x] **F0-03 · S6 · Drenar `stderr` en `run_git_stdout_bytes`**
   - Archivos: `git.rs`.
   - Acción: mismo patrón que `run_git` (leer todo, retener 64 KiB), sin `take` que cierre el pipe.
   - Verificación: test con comando que escribe >64 KiB en `stderr` y termina con éxito.
+  - **Evidencia 2026-12-12:** helper genérico `drain_stderr` lee hasta EOF y retiene solo 64 KiB;
+    usado por `run_git` y `run_git_stdout_bytes`. Tests
+    `drain_stderr_reads_to_eof_and_retains_only_the_limit` (3 MiB consumidos, 64 KiB retenidos) y
+    `drain_stderr_without_a_stream_returns_nothing`. La prueba con proceso real no se ejecutó: el
+    escenario EPIPE requiere >64 KiB de `stderr`, que Git no emite de forma determinista en un repo
+    de fixture.
 
 - [ ] **F0-04 · S7 · El proyecto no puede reactivar `target/` ni `node_modules/`**
   - Archivos: `inspect.rs` (`merge_overrides_with_project`, `apply_project_config`), `walker.rs`.
@@ -389,6 +395,9 @@ API compatible o versionada; CI verde en la matriz.
   allowlist) y cabeceras `Basic/Token/NTLM`; `.git/**` bloqueado. Tests de regresión y reproducción CLI
   verificada. `cargo test --workspace` 77/77, `clippy -D warnings` y `fmt --check` verdes.
   Estado: 2/23 tareas.
+- **2026-12-12:** F0-03 cerrada. `drain_stderr` drena `stderr` hasta EOF reteniendo 64 KiB en
+  `run_git` y `run_git_stdout_bytes`; tests de consumo completo y límite de retención.
+  `cargo test --workspace` 79/79, `clippy -D warnings` y `fmt --check` verdes. Estado: 3/23 tareas.
 
 ---
 

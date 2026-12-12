@@ -406,6 +406,27 @@ fn apply_remote_git_config_policy(command: &mut Command, empty_global_config: &P
         .env("GIT_CONFIG_NOSYSTEM", "1");
 }
 
+/// Drain `stderr` completely while retaining only the first `limit` bytes.
+///
+/// Reading to EOF is required: closing the pipe early makes a verbose Git process fail
+/// with `EPIPE` even when the command itself would have succeeded.
+fn drain_stderr<R: Read>(mut stream: Option<R>, limit: usize) -> Vec<u8> {
+    let mut retained = Vec::new();
+    if let Some(stream) = stream.as_mut() {
+        let mut chunk = [0_u8; 8192];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    let remaining = limit.saturating_sub(retained.len());
+                    retained.extend_from_slice(&chunk[..count.min(remaining)]);
+                }
+            }
+        }
+    }
+    retained
+}
+
 fn run_git(mut command: Command, timeout: Duration, action: &str) -> Result<()> {
     let mut child = command
         .spawn()
@@ -413,22 +434,7 @@ fn run_git(mut command: Command, timeout: Duration, action: &str) -> Result<()> 
     // Drain stderr concurrently and cap only what we retain, not what we read. Without
     // draining, verbose clones can fill the OS pipe and deadlock before the timeout.
     let stderr = child.stderr.take();
-    let stderr_reader = thread::spawn(move || {
-        let mut retained = Vec::new();
-        if let Some(mut stream) = stderr {
-            let mut chunk = [0_u8; 8192];
-            loop {
-                match stream.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(count) => {
-                        let remaining = (64 * 1024_usize).saturating_sub(retained.len());
-                        retained.extend_from_slice(&chunk[..count.min(remaining)]);
-                    }
-                }
-            }
-        }
-        retained
-    });
+    let stderr_reader = thread::spawn(move || drain_stderr(stderr, 64 * 1024));
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -845,13 +851,7 @@ fn run_git_stdout_bytes(path: &Path, args: &[&str], timeout: Duration) -> Result
         }
         buffer
     });
-    let stderr_reader = thread::spawn(move || {
-        let mut buffer = Vec::new();
-        if let Some(stream) = stderr {
-            let _ = stream.take(64 * 1024).read_to_end(&mut buffer);
-        }
-        buffer
-    });
+    let stderr_reader = thread::spawn(move || drain_stderr(stderr, 64 * 1024));
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -1111,6 +1111,42 @@ fn validate_remote_url(value: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drain_stderr_reads_to_eof_and_retains_only_the_limit() {
+        struct CountingReader {
+            remaining: usize,
+            consumed: usize,
+        }
+
+        impl Read for CountingReader {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                let count = buffer.len().min(self.remaining);
+                self.remaining -= count;
+                self.consumed += count;
+                buffer[..count].fill(b'e');
+                Ok(count)
+            }
+        }
+
+        let limit = 64 * 1024;
+        let mut reader = CountingReader {
+            remaining: 3 * 1024 * 1024,
+            consumed: 0,
+        };
+        let retained = drain_stderr(Some(&mut reader), limit);
+        assert_eq!(retained.len(), limit, "retained bytes must be capped");
+        assert_eq!(
+            reader.consumed,
+            3 * 1024 * 1024,
+            "drain_stderr must read to EOF; stopping at the cap closes the pipe and causes EPIPE"
+        );
+    }
+
+    #[test]
+    fn drain_stderr_without_a_stream_returns_nothing() {
+        assert!(drain_stderr(None::<std::io::Empty>, 64 * 1024).is_empty());
+    }
 
     #[test]
     fn local_path_is_recognized() {
