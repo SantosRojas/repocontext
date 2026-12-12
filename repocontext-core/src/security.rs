@@ -532,6 +532,23 @@ pub(crate) fn is_sensitive_path(path: &Path) -> bool {
         || lower.ends_with("_ecdsa")
 }
 
+/// Returns true if the file is a known template file (e.g., .env.example, .env.sample,
+/// .env.template, .env.dist) that should not have its placeholder values redacted.
+pub(crate) fn is_template_file(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let lower = name.to_ascii_lowercase();
+    if let Some(suffix) = lower.strip_prefix(".env.") {
+        ["example", "sample", "template", "dist"]
+            .iter()
+            .any(|kind| suffix == *kind || suffix.starts_with(&format!("{kind}.")))
+    } else {
+        false
+    }
+}
+
 /// Variant of `ensure_within_root` that takes an already-canonicalized root to avoid
 /// repeated `canonicalize()` calls.
 pub(crate) fn ensure_within_root_canonical(

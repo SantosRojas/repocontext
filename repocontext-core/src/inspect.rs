@@ -21,6 +21,7 @@ use crate::{
     git::{RepoSource, changed_files_since, collect_git_diff, resolve_source, validate_diff_base},
     security::{
         SecretScanner, ensure_within_root, ensure_within_root_canonical, is_sensitive_path,
+        is_template_file,
     },
     tokens::TokenCounter,
     walker::{
@@ -868,7 +869,7 @@ pub fn read_filtered_file(
     }
     let text = String::from_utf8(bytes)
         .map_err(|_| Error::Processing("el archivo no contiene UTF-8 válido".into()))?;
-    if redact {
+    if redact && !is_template_file(&canonical) {
         let custom_patterns = crate::load_project_config(root)?
             .map(|config| config.secrets.custom_patterns)
             .unwrap_or_default();

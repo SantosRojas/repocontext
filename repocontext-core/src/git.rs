@@ -162,7 +162,53 @@ fn dir_size_bytes(root: &Path) -> u64 {
     total
 }
 
+/// Checks that Git is available and meets the minimum version requirement.
+/// Returns an error with actionable guidance if Git is not found or too old.
+fn check_git_available() -> Result<()> {
+    const MIN_GIT_VERSION: &str = "2.30.0"; // First version with `git diff --diff-filter` improvements
+    let output = Command::new("git")
+        .arg("--version")
+        .output()
+        .map_err(|e| Error::Git(format!(
+            "no se pudo ejecutar 'git --version': {e}. Asegúrese de que Git esté instalado y en el PATH."
+        )))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::Git(format!(
+            "'git --version' falló: {stderr}. Verifique la instalación de Git."
+        )));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Parse "git version X.Y.Z" or "git version X.Y.Z.windows.N"
+    let version_str = stdout
+        .trim_start_matches("git version ")
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(|c: char| c.is_alphabetic() || c == '.');
+    let parts: Vec<u32> = version_str
+        .split('.')
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    let min_parts: Vec<u32> = MIN_GIT_VERSION
+        .split('.')
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    if parts.len() >= 2 && min_parts.len() >= 2 {
+        let major_ok =
+            parts[0] > min_parts[0] || (parts[0] == min_parts[0] && parts[1] >= min_parts[1]);
+        if !major_ok {
+            return Err(Error::Git(format!(
+                "Git {version_str} detectado; se requiere >= {MIN_GIT_VERSION}. Actualice Git o use una versión compatible."
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn resolve_source(source: RepoSource) -> Result<ResolvedRepository> {
+    // Fail fast with actionable message if Git is not available.
+    check_git_available()?;
     match source {
         RepoSource::Local(path) => resolve_local(&path),
         RepoSource::Remote { url, revision } => resolve_remote(&url, revision),
@@ -1429,6 +1475,15 @@ mod tests {
     #[test]
     fn password_in_url_is_rejected() {
         assert!(RepoSource::parse("https://user:secret@example.com/a.git", None).is_err());
+    }
+
+    #[test]
+    fn check_git_available_runs_without_panic() {
+        // Just ensure the function runs without panicking (git is available in CI).
+        let result = check_git_available();
+        // We don't assert on the result because git might not be in PATH in some test envs,
+        // but the function should not panic.
+        let _ = result;
     }
 
     #[test]
