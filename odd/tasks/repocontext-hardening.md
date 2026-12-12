@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (Ã¡rbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo. Sin cambios de cÃ³digo todavÃ­a.
-**Progreso:** 12 / 25 tareas Â· Fase 0: 10/10 Â· Fase 1: 3/10 Â· Fase 2: 0/5 (F2-04 parcial: PHP)
+**Progreso:** 12 / 25 tareas Â· Fase 0: 10/10 Â· Fase 1: 4/10 Â· Fase 2: 0/5 (F2-04 parcial: PHP)
 
 > Este documento es la fuente de verdad del avance. El diagnÃ³stico estÃ¡ congelado a la base `fca700c`;
 > las propuestas y la implementaciÃ³n se actualizan aquÃ­. No se borran entradas: se aÃ±aden.
@@ -464,6 +464,8 @@ API compatible o versionada; CI verde en la matriz.
 
 Ejecutar **F0-01 + F0-02** (redacciÃ³n y `.git/config`) con tests de regresiÃ³n, y anotar evidencia aquÃ­
 antes de pasar a F0-03. No se abre nada mÃ¡s hasta que esas dos tareas estÃ©n en `[x]`.
+
+
 
 
 

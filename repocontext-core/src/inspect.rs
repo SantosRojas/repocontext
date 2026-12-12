@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, fs, io::Read, path::Path, time::Instant};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{BufRead, Read},
+    path::Path,
+    time::Instant,
+};
 
 use chrono::Utc;
 use rayon::prelude::*;
@@ -1111,6 +1117,8 @@ pub fn relativize_to_root(root: &Path, canonical: &Path) -> String {
 }
 
 /// Reads a bounded, redacted line range from a single file under `root`.
+/// Uses streaming to read only up to `end_line` with a byte cap, avoiding loading
+/// the entire file when only a small range is requested.
 pub fn read_file_range(
     root: &Path,
     requested: &Path,
@@ -1132,30 +1140,99 @@ pub fn read_file_range(
             "el rango solicitado supera {MAX_LINE_SPAN} líneas"
         )));
     }
-    let content = read_filtered_file(root, requested, max_bytes, true)?;
-    let total_lines = content.lines().count();
-    let lines: Vec<&str> = content
-        .lines()
-        .skip(start_line - 1)
-        .take(span + 1)
-        .collect();
-    let actual_end = if total_lines == 0 || start_line > total_lines {
-        0
-    } else {
-        end_line.min(total_lines)
-    };
+
+    let canonical = ensure_within_root(root, requested)?;
+    let metadata = fs::metadata(&canonical).map_err(|e| crate::error::io_error(&canonical, e))?;
+    if !metadata.is_file() {
+        return Err(Error::InvalidPath(canonical));
+    }
+    if metadata.len() > max_bytes {
+        return Err(Error::LimitExceeded(format!(
+            "archivo supera el límite de {max_bytes} bytes"
+        )));
+    }
+
+    // First, count total lines efficiently by reading the file once
+    let total_lines = count_lines_fast(&canonical, max_bytes)?;
+
+    let file = fs::File::open(&canonical).map_err(|e| crate::error::io_error(&canonical, e))?;
+    let mut reader = std::io::BufReader::new(file.take(max_bytes.saturating_add(1)));
+    let mut lines = Vec::new();
+    let mut bytes_read = 0_usize;
+    let mut line_buffer = String::new();
+
+    // Stream lines up to end_line
+    for line_num in 1..=end_line {
+        line_buffer.clear();
+        let bytes_this_line = reader
+            .read_line(&mut line_buffer)
+            .map_err(|e| crate::error::io_error(&canonical, e))?;
+        if bytes_this_line == 0 {
+            // EOF reached
+            break;
+        }
+        bytes_read += bytes_this_line;
+
+        if bytes_read as u64 > max_bytes {
+            return Err(Error::LimitExceeded(format!(
+                "rango solicitado supera el límite de {max_bytes} bytes"
+            )));
+        }
+
+        if line_num >= start_line {
+            lines.push(line_buffer.trim_end_matches(['\n', '\r']).to_owned());
+        }
+    }
+
+    // If we haven't reached end_line, the file is shorter
+    let actual_end = total_lines.min(end_line);
     let truncated = actual_end > 0 && actual_end < total_lines;
     let next_start_line = truncated.then_some(actual_end + 1);
-    let canonical = ensure_within_root(root, requested)?;
+
+    let content = lines.join("\n");
+
+    // Redact secrets from the extracted content
+    let custom_patterns = crate::load_project_config(root)?
+        .map(|config| config.secrets.custom_patterns)
+        .unwrap_or_default();
+    let redacted = SecretScanner::new(&custom_patterns)?
+        .redact(&content)
+        .0
+        .into_owned();
+
     Ok(FileSlice {
         path: relativize_to_root(root, &canonical),
         start_line,
         end_line: actual_end,
         total_lines,
-        content: lines.join("\n"),
+        content: redacted,
         truncated,
         next_start_line,
     })
+}
+
+/// Efficiently counts lines in a file up to max_bytes.
+fn count_lines_fast(path: &Path, max_bytes: u64) -> Result<usize> {
+    let metadata = fs::metadata(path).map_err(|e| crate::error::io_error(path, e))?;
+    if metadata.len() > max_bytes {
+        return Err(Error::LimitExceeded(format!(
+            "archivo supera el límite de {max_bytes} bytes"
+        )));
+    }
+    let file = fs::File::open(path).map_err(|e| crate::error::io_error(path, e))?;
+    let mut reader = std::io::BufReader::new(file.take(max_bytes.saturating_add(1)));
+    let mut count = 0_usize;
+    let mut buf = vec![0u8; 8192];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| crate::error::io_error(path, e))?;
+        if n == 0 {
+            break;
+        }
+        count += buf[..n].iter().filter(|&&b| b == b'\n').count();
+    }
+    Ok(count)
 }
 
 /// Reads one file from a local directory or remote Git repository safely.

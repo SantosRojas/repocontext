@@ -14,6 +14,7 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 - **`--ref` actionable error** for local repositories: suggests `--changed-since` instead of confusing "remote not allowed".
 
 ### Fixed
+- **`read_file_range` por streaming**: `BufReader` + `take()` lee solo hasta `end_line` con tope de bytes; cuenta líneas totales con pase rápido separado; evita cargar archivos enteros para rangos pequeños.
 - **Canonicalización de raíz única**: `ensure_within_root_canonical` evita `canonicalize()` repetido en búsquedas, outlines y lecturas batch; usado en `search_repository`, `outline_repository`, `read_repo_files_batch`.
 - **Metadatos escapados en Markdown/texto**: campos `name`, `source`, `commit`, `analyzed_at` se escapan en `render_markdown` (backticks → fullwidth, newlines → espacio) y `render_text` (newlines → espacio) para evitar salida rota.
 - **`git diff` acotado en memoria**: la salida se lee por streaming con tope `max_bytes + 64 KiB`; al superarse se termina Git y el parche se marca como truncado, descartando la última línea o ruta incompleta antes de redactar.
