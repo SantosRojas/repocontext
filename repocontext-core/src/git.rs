@@ -4,6 +4,10 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -18,6 +22,12 @@ use crate::{
     model::DiffFileEntry,
     security::{SecretScanner, ensure_within_root, is_sensitive_path},
 };
+
+/// Hard cap for Git path listings (`diff --name-only`, `ls-files`).
+const GIT_PATH_LIST_LIMIT: usize = 8 * 1024 * 1024;
+/// Extra bytes accepted beyond the rendered diff budget so filtering/redaction can
+/// trim the patch without losing content that would still fit.
+const GIT_DIFF_READ_MARGIN: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
 pub enum RepoSource {
@@ -523,7 +533,7 @@ fn git_metadata(path: &Path) -> (Option<String>, Option<String>) {
 pub fn changed_files_since(root: &Path, base: &str) -> Result<Vec<String>> {
     validate_diff_base(base)?;
     let timeout = Duration::from_secs(60);
-    let diff = run_git_stdout_bytes(
+    let diff = run_git_stdout_bounded(
         root,
         &[
             "-c",
@@ -537,11 +547,17 @@ pub fn changed_files_since(root: &Path, base: &str) -> Result<Vec<String>> {
             "--",
         ],
         timeout,
+        GIT_PATH_LIST_LIMIT,
     )?;
-    let mut changed: std::collections::BTreeSet<String> = split_nul_paths(&diff);
+    if diff.truncated {
+        return Err(Error::LimitExceeded(format!(
+            "la lista de archivos cambiados supera {GIT_PATH_LIST_LIMIT} bytes; reduzca el rango del diff"
+        )));
+    }
+    let mut changed: std::collections::BTreeSet<String> = split_nul_paths(&diff.bytes);
 
     // Untracked files are useful context in local reviews and are excluded from `git diff`.
-    if let Ok(untracked) = run_git_stdout_bytes(
+    if let Ok(untracked) = run_git_stdout_bounded(
         root,
         &[
             "-c",
@@ -553,8 +569,14 @@ pub fn changed_files_since(root: &Path, base: &str) -> Result<Vec<String>> {
             "--",
         ],
         timeout,
+        GIT_PATH_LIST_LIMIT,
     ) {
-        changed.extend(split_nul_paths(&untracked));
+        if untracked.truncated {
+            return Err(Error::LimitExceeded(format!(
+                "la lista de archivos no rastreados supera {GIT_PATH_LIST_LIMIT} bytes"
+            )));
+        }
+        changed.extend(split_nul_paths(&untracked.bytes));
     }
     Ok(changed.into_iter().collect())
 }
@@ -596,7 +618,7 @@ pub(crate) fn collect_git_diff(
     let mut sensitive_omitted = std::collections::BTreeSet::new();
 
     if let Some(ref rev) = effective_base {
-        let status_bytes = run_git_stdout_bytes(
+        let status_output = run_git_stdout_bounded(
             root,
             &[
                 "-c",
@@ -608,8 +630,19 @@ pub(crate) fn collect_git_diff(
                 "--",
             ],
             timeout,
+            GIT_PATH_LIST_LIMIT,
         )?;
-        for entry in parse_name_status_z(&status_bytes) {
+        if status_output.truncated {
+            warnings.push(format!(
+                "lista de archivos del diff truncada al superar {GIT_PATH_LIST_LIMIT} bytes"
+            ));
+        }
+        let status_bytes = if status_output.truncated {
+            complete_prefix(&status_output.bytes, 0)
+        } else {
+            &status_output.bytes
+        };
+        for entry in parse_name_status_z(status_bytes) {
             if is_sensitive_path(Path::new(&entry.path))
                 || entry
                     .old_path
@@ -622,7 +655,8 @@ pub(crate) fn collect_git_diff(
             files.push(entry);
         }
 
-        let raw_patch = run_git_stdout_bytes(
+        let patch_limit = max_bytes.saturating_add(GIT_DIFF_READ_MARGIN);
+        let raw_patch = run_git_stdout_bounded(
             root,
             &[
                 "-c",
@@ -635,15 +669,24 @@ pub(crate) fn collect_git_diff(
                 "--",
             ],
             timeout,
+            patch_limit,
         )?;
-        let raw_text = String::from_utf8_lossy(&raw_patch);
+        let raw_bytes = if raw_patch.truncated {
+            // Never redact a partial trailing line: cutting mid-secret could leave a
+            // fragment that no pattern recognizes. Drop it instead.
+            complete_prefix(&raw_patch.bytes, b'\n')
+        } else {
+            &raw_patch.bytes
+        };
+        let raw_text = String::from_utf8_lossy(raw_bytes);
         let filtered_patch = filter_sensitive_diff_sections(&raw_text);
         let (safe_patch, was_redacted) = scanner.redact(&filtered_patch);
         redacted |= was_redacted;
         append_bounded_patch(&mut patch, &safe_patch, max_bytes, &mut truncated);
+        truncated |= raw_patch.truncated;
     }
 
-    if let Ok(untracked_bytes) = run_git_stdout_bytes(
+    if let Ok(untracked_output) = run_git_stdout_bounded(
         root,
         &[
             "-c",
@@ -655,8 +698,19 @@ pub(crate) fn collect_git_diff(
             "--",
         ],
         timeout,
+        GIT_PATH_LIST_LIMIT,
     ) {
-        for rel in split_nul_paths(&untracked_bytes) {
+        if untracked_output.truncated {
+            warnings.push(format!(
+                "lista de archivos no rastreados truncada al superar {GIT_PATH_LIST_LIMIT} bytes"
+            ));
+        }
+        let untracked_bytes = if untracked_output.truncated {
+            complete_prefix(&untracked_output.bytes, 0)
+        } else {
+            &untracked_output.bytes
+        };
+        for rel in split_nul_paths(untracked_bytes) {
             if is_sensitive_path(Path::new(&rel)) {
                 sensitive_omitted.insert(rel);
                 continue;
@@ -699,6 +753,14 @@ pub(crate) fn collect_git_diff(
         redacted,
         warnings,
     })
+}
+
+/// Keep only the prefix ending at the last `separator` byte.
+fn complete_prefix(bytes: &[u8], separator: u8) -> &[u8] {
+    match bytes.iter().rposition(|byte| *byte == separator) {
+        Some(position) => &bytes[..=position],
+        None => &[],
+    }
 }
 
 fn split_nul_paths(bytes: &[u8]) -> std::collections::BTreeSet<String> {
@@ -831,7 +893,45 @@ pub(crate) fn validate_diff_base(base: &str) -> Result<()> {
     Ok(())
 }
 
-fn run_git_stdout_bytes(path: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>> {
+/// Retain at most `limit` bytes from `stream`, flagging `exceeded` as soon as the
+/// source produces more. The stream is still drained to EOF so the child process
+/// never blocks on a full pipe (or dies with `EPIPE`) before it is terminated.
+fn read_stdout_capped<R: Read>(mut stream: R, limit: usize, exceeded: &AtomicBool) -> Vec<u8> {
+    let mut retained = Vec::new();
+    let mut chunk = [0_u8; 16 * 1024];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                let remaining = limit.saturating_sub(retained.len());
+                if count > remaining {
+                    exceeded.store(true, Ordering::Relaxed);
+                    retained.extend_from_slice(&chunk[..remaining]);
+                } else {
+                    retained.extend_from_slice(&chunk[..count]);
+                }
+            }
+        }
+    }
+    retained
+}
+
+struct BoundedGitOutput {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+/// Run Git and retain at most `limit` bytes of `stdout`.
+///
+/// If the command produces more than `limit`, the child is killed and the result is
+/// reported as truncated instead of growing memory with the whole output. Commands
+/// that fail before exceeding the limit still return an error, as before.
+fn run_git_stdout_bounded(
+    path: &Path,
+    args: &[&str],
+    timeout: Duration,
+    limit: usize,
+) -> Result<BoundedGitOutput> {
     let mut child = Command::new("git")
         .current_dir(path)
         .args(["-c", "core.fsmonitor=false"])
@@ -844,20 +944,29 @@ fn run_git_stdout_bytes(path: &Path, args: &[&str], timeout: Duration) -> Result
         .map_err(|e| Error::Git(format!("no se pudo iniciar Git: {e}")))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let stdout_reader = thread::spawn(move || {
-        let mut buffer = Vec::new();
-        if let Some(mut stream) = stdout {
-            let _ = stream.read_to_end(&mut buffer);
-        }
-        buffer
+    let exceeded = Arc::new(AtomicBool::new(false));
+    let exceeded_reader = Arc::clone(&exceeded);
+    let stdout_reader = thread::spawn(move || match stdout {
+        Some(stream) => read_stdout_capped(stream, limit, &exceeded_reader),
+        None => Vec::new(),
     });
     let stderr_reader = thread::spawn(move || drain_stderr(stderr, 64 * 1024));
     let deadline = Instant::now() + timeout;
     let status = loop {
+        if exceeded.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let bytes = stdout_reader.join().unwrap_or_default();
+            let _ = stderr_reader.join();
+            return Ok(BoundedGitOutput {
+                bytes,
+                truncated: true,
+            });
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-            _ => {
+            Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = stdout_reader.join();
@@ -867,11 +976,19 @@ fn run_git_stdout_bytes(path: &Path, args: &[&str], timeout: Duration) -> Result
                     timeout.as_secs()
                 )));
             }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(Error::Git(format!("{error}")));
+            }
         }
     };
-    let stdout = stdout_reader.join().unwrap_or_default();
+    let bytes = stdout_reader.join().unwrap_or_default();
     let stderr = stderr_reader.join().unwrap_or_default();
-    if !status.success() {
+    let truncated = exceeded.load(Ordering::Relaxed);
+    if !status.success() && !truncated {
         let detail = String::from_utf8_lossy(&stderr);
         let sanitized = detail.lines().take(4).collect::<Vec<_>>().join(" ");
         return Err(Error::Git(format!(
@@ -879,7 +996,7 @@ fn run_git_stdout_bytes(path: &Path, args: &[&str], timeout: Duration) -> Result
             args.join(" ")
         )));
     }
-    Ok(stdout)
+    Ok(BoundedGitOutput { bytes, truncated })
 }
 
 /// Defense in depth for MCP/CLI remote fetches: block obvious SSRF targets by default.
@@ -1146,6 +1263,86 @@ mod tests {
     #[test]
     fn drain_stderr_without_a_stream_returns_nothing() {
         assert!(drain_stderr(None::<std::io::Empty>, 64 * 1024).is_empty());
+    }
+
+    #[test]
+    fn read_stdout_capped_retains_limit_and_flags_excess() {
+        struct Endless {
+            remaining: usize,
+        }
+
+        impl Read for Endless {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                let count = buffer.len().min(self.remaining);
+                self.remaining -= count;
+                buffer[..count].fill(b'x');
+                Ok(count)
+            }
+        }
+
+        let exceeded = AtomicBool::new(false);
+        let retained = read_stdout_capped(
+            Endless {
+                remaining: 10 * 1024 * 1024,
+            },
+            1024,
+            &exceeded,
+        );
+        assert_eq!(retained.len(), 1024);
+        assert!(exceeded.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn read_stdout_capped_keeps_small_output_without_truncation() {
+        let exceeded = AtomicBool::new(false);
+        let retained = read_stdout_capped(std::io::Cursor::new(b"small".to_vec()), 1024, &exceeded);
+        assert_eq!(retained, b"small");
+        assert!(!exceeded.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn collect_git_diff_truncates_large_patches_without_failing() {
+        let repo = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(repo.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        fs::write(repo.path().join("big.txt"), "old\n").unwrap();
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "test@example.test"]);
+        run(&["config", "user.name", "test"]);
+        run(&["add", "-A"]);
+        run(&["commit", "-qm", "init"]);
+        fs::write(
+            repo.path().join("big.txt"),
+            format!("{}\n", "x".repeat(2 * 1024 * 1024)),
+        )
+        .unwrap();
+
+        let scanner = SecretScanner::new(&[]).unwrap();
+        let diff = collect_git_diff(repo.path(), None, 4096, &scanner).unwrap();
+        assert!(diff.truncated);
+        assert!(diff.patch.starts_with("diff --git "), "{}", diff.patch);
+        assert!(
+            diff.patch.len() <= 4096 + "\n... [diff truncated]\n".len(),
+            "patch retained {} bytes",
+            diff.patch.len()
+        );
+    }
+
+    #[test]
+    fn complete_prefix_drops_partial_trailing_record() {
+        assert_eq!(complete_prefix(b"a\0b\0c", 0), b"a\0b\0");
+        assert_eq!(complete_prefix(b"line\npartial", b'\n'), b"line\n");
+        assert_eq!(complete_prefix(b"no separator", b'\n'), b"");
     }
 
     #[test]

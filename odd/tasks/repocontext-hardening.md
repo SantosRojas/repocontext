@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo. Sin cambios de código todavía.
-**Progreso:** 4 / 23 tareas · Fase 0: 4/9 · Fase 1: 0/9 · Fase 2: 0/5 (F2-04 parcial: PHP)
+**Progreso:** 5 / 25 tareas · Fase 0: 4/10 · Fase 1: 1/10 · Fase 2: 0/5 (F2-04 parcial: PHP)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -255,13 +255,22 @@ cambios de API pública; XML/Markdown sin regresiones; cada tarea con test de re
 Criterio de fase: eliminar picos de coste y unificar la configuración. Aquí sí hay cambios de
 comportamiento internos, con tests de caracterización antes.
 
-- [ ] **F1-01 · S5 · `git diff` con streaming y tope duro**
+- [x] **F1-01 · S5 · `git diff` con streaming y tope duro**
   - Archivos: `git.rs`.
   - Acción: leer `stdout` por streaming hasta `max_bytes + margen`; al superar, terminar el hijo y
     marcar `truncated`. Igual para `changed_files_since` (`--name-only`).
   - Aceptación: un diff mayor que el límite no crece en memoria con el tamaño total; resultado idéntico
     al actual por debajo del límite.
   - Verificación: test con salida sintética grande; medición de RSS antes/después en un repo de prueba.
+  - **Evidencia 2026-12-12:** `run_git_stdout_bounded` lee por streaming, retiene como máximo
+    `max_bytes + 64 KiB`, mata el hijo al exceder y marca `truncated`. El parche truncado se corta en
+    el último salto de línea completo antes de redactar, y las listas NUL en el último registro, para
+    no procesar secretos/rutas parciales. `changed_files_since` aplica un tope duro de 8 MiB y
+    devuelve `LimitExceeded` si lo supera; `collect_git_diff` emite un warning cuando trunca sus
+    listas de archivos. Tests
+    `read_stdout_capped_*`, `complete_prefix_drops_partial_trailing_record` y
+    `collect_git_diff_truncates_large_patches_without_failing` (diff de 2 MiB, tope 4 KiB).
+    La medición de RSS no se ejecutó.
 
 - [ ] **F1-02 · P1 + C1 · Ranking antes de reservar bytes y lectura incremental**
   - Archivos: `inspect.rs` (`prepare_repository`, `discover_filtered_files`).
@@ -409,6 +418,10 @@ API compatible o versionada; CI verde en la matriz.
   configuración, en pack/tree/search/list/outline. Bypass solo con `--include` del operador.
   Test `project_include_patterns_cannot_reenable_build_dirs` y reproducción CLI.
   `cargo test --workspace` 80/80, `clippy -D warnings` y `fmt --check` verdes. Estado: 4/23 tareas.
+- **2026-12-12:** F1-01 cerrada. `git diff` y las listas de archivos se leen por streaming con tope
+  duro; el hijo se termina al exceder y el parche se marca `truncated`, descartando el registro
+  parcial antes de redactar. Tests de tope y de diff de 2 MiB con presupuesto de 4 KiB.
+  Medición de RSS pendiente (no ejecutada). Estado: 5/25 tareas (contadores corregidos).
 
 ---
 
