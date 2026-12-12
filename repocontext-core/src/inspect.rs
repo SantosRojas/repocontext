@@ -13,7 +13,9 @@ use crate::{
     compress::{compress_source, extract_symbols_outline},
     format::{self, RenderFile},
     git::{RepoSource, changed_files_since, collect_git_diff, resolve_source, validate_diff_base},
-    security::{SecretScanner, ensure_within_root, is_sensitive_path},
+    security::{
+        SecretScanner, ensure_within_root, ensure_within_root_canonical, is_sensitive_path,
+    },
     tokens::TokenCounter,
     walker::{
         DiscoveredFile, discover_files, is_lockfile_name,
@@ -867,6 +869,11 @@ pub fn search_repository(
     let max_results = options.max_results.clamp(1, 1000);
     let context_lines = options.context_lines.min(10);
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
+    // Canonicalize the root once to avoid repeated canonicalization.
+    let canonical_root = resolved
+        .path
+        .canonicalize()
+        .map_err(|e| crate::error::io_error(&resolved.path, e))?;
     let project_config = load_project_config_for_walk(&resolved.path)?;
     let effective = ConfigInput::Overrides(overrides).resolve(project_config.as_ref())?;
     let custom_patterns = project_config
@@ -920,7 +927,8 @@ pub fn search_repository(
         let scanned: Vec<_> = batch
             .par_iter()
             .map(|file| {
-                let Ok(canonical) = ensure_within_root(&resolved.path, &file.absolute) else {
+                let Ok(canonical) = ensure_within_root_canonical(&canonical_root, &file.absolute)
+                else {
                     return None;
                 };
                 if is_sensitive_path(&canonical) {
@@ -1203,6 +1211,11 @@ pub fn read_repo_files_batch(
     }
     let max_total_bytes = max_total_bytes.clamp(1, 10 * 1024 * 1024);
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
+    // Canonicalize the root once to avoid repeated canonicalization.
+    let canonical_root = resolved
+        .path
+        .canonicalize()
+        .map_err(|e| crate::error::io_error(&resolved.path, e))?;
     let repository = metadata_from_resolved(&resolved, PackMode::Full, false);
 
     let mut files = Vec::with_capacity(requests.len());
@@ -1239,7 +1252,7 @@ pub fn read_repo_files_batch(
             (None, None) => read_filtered_file(&resolved.path, req_path, per_file_cap, true)
                 .and_then(|content| {
                     let total_lines = content.lines().count();
-                    let canonical = ensure_within_root(&resolved.path, req_path)?;
+                    let canonical = ensure_within_root_canonical(&canonical_root, req_path)?;
                     Ok(FileSlice {
                         path: relativize_to_root(&resolved.path, &canonical),
                         start_line: 1,
@@ -1319,6 +1332,11 @@ pub fn outline_repository(
     }
     let limit = limit.clamp(1, 200);
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
+    // Canonicalize the root once to avoid repeated canonicalization.
+    let canonical_root = resolved
+        .path
+        .canonicalize()
+        .map_err(|e| crate::error::io_error(&resolved.path, e))?;
     let project_config = load_project_config_for_walk(&resolved.path)?;
     let effective = ConfigInput::Overrides(overrides).resolve(project_config.as_ref())?;
     let custom_patterns = project_config
@@ -1338,7 +1356,7 @@ pub fn outline_repository(
     let outlines: Vec<SymbolOutline> = selected
         .par_iter()
         .filter_map(|file| {
-            let canonical = ensure_within_root(&resolved.path, &file.absolute).ok()?;
+            let canonical = ensure_within_root_canonical(&canonical_root, &file.absolute).ok()?;
             if is_sensitive_path(&canonical) {
                 return None;
             }

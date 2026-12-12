@@ -532,12 +532,14 @@ pub(crate) fn is_sensitive_path(path: &Path) -> bool {
         || lower.ends_with("_ecdsa")
 }
 
-pub(crate) fn ensure_within_root(root: &Path, requested: &Path) -> Result<PathBuf> {
-    let canonical_root = root
-        .canonicalize()
-        .map_err(|e| crate::error::io_error(root, e))?;
+/// Variant of `ensure_within_root` that takes an already-canonicalized root to avoid
+/// repeated `canonicalize()` calls.
+pub(crate) fn ensure_within_root_canonical(
+    canonical_root: &Path,
+    requested: &Path,
+) -> Result<PathBuf> {
     let relative: PathBuf = if requested.is_absolute() {
-        strip_root_prefix(&canonical_root, root, requested)
+        strip_root_prefix(canonical_root, canonical_root, requested)
             .ok_or_else(|| Error::PathOutsideRoot(requested.to_path_buf()))?
     } else {
         requested.to_path_buf()
@@ -552,7 +554,7 @@ pub(crate) fn ensure_within_root(root: &Path, requested: &Path) -> Result<PathBu
     }) {
         return Err(Error::PathOutsideRoot(requested.to_path_buf()));
     }
-    let mut current = canonical_root.clone();
+    let mut current = canonical_root.to_path_buf();
     for component in relative.components() {
         current.push(component);
         let metadata =
@@ -564,10 +566,17 @@ pub(crate) fn ensure_within_root(root: &Path, requested: &Path) -> Result<PathBu
     let canonical = current
         .canonicalize()
         .map_err(|e| crate::error::io_error(&current, e))?;
-    if !canonical.starts_with(&canonical_root) {
+    if !canonical.starts_with(canonical_root) {
         return Err(Error::PathOutsideRoot(canonical));
     }
     Ok(canonical)
+}
+
+pub(crate) fn ensure_within_root(root: &Path, requested: &Path) -> Result<PathBuf> {
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| crate::error::io_error(root, e))?;
+    ensure_within_root_canonical(&canonical_root, requested)
 }
 
 /// Computes the relative path from `root` to an absolute `requested` path without
