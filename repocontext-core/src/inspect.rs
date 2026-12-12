@@ -1863,6 +1863,21 @@ mod tests {
     }
 
     #[test]
+    fn read_filtered_file_blocks_git_internal_state() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join(".git")).unwrap();
+        fs::write(
+            temp.path().join(".git/config"),
+            "[http]\n\textraheader = AUTHORIZATION: Basic dXNlcjpzdXBlcnNlY3JldA==\n",
+        )
+        .unwrap();
+        let error = read_filtered_file(temp.path(), Path::new(".git/config"), 4096, true)
+            .expect_err("reading .git/config must be blocked");
+        assert!(matches!(error, Error::Processing(_)), "unexpected: {error}");
+        assert!(error.to_string().contains("sensible"));
+    }
+
+    #[test]
     fn read_file_range_returns_requested_lines_and_flags_truncation() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("src.rs");

@@ -39,6 +39,7 @@ const DEFAULT_SENSITIVE_NAMES: &[&str] = &[
 ];
 
 pub(crate) const SENSITIVE_DIRECTORIES: &[&str] = &[
+    ".git",
     ".ssh",
     ".aws",
     ".azure",
@@ -66,7 +67,7 @@ const BUILTIN_SPECS: &[BuiltinSpec] = &[
         behavior: PatternBehavior::FullMatch,
     },
     BuiltinSpec {
-        pattern: r#"(?i)(authorization\s*[:=]\s*\\?["']?bearer\s+)[A-Za-z0-9._~+/=-]{12,}(\\?["']?\s*)"#,
+        pattern: r#"(?i)(authorization\s*[:=]\s*\\?["']?(?:basic|bearer|token|ntlm)\s+)[A-Za-z0-9._~+/=-]{8,}(\\?["']?\s*)"#,
         behavior: PatternBehavior::PreserveDelimiters {
             skip_code_expressions: true,
         },
@@ -351,40 +352,137 @@ fn extract_secret_candidate<'a>(captures: &regex::Captures<'a>, full_match: &'a 
     full_match
 }
 
+/// Runtime lookups that are declarations, not secret literals.
+const SECRET_LOOKUP_PREFIXES: &[&str] = &[
+    "env.",
+    "env::",
+    "std::env::",
+    "process.env",
+    "os.environ",
+    "os.getenv",
+    "config.",
+    "settings.",
+    "self.",
+    "this.",
+    "props.",
+    "args.",
+];
+
+/// Conventional function names that read a secret from configuration or storage.
+const SECRET_LOOKUP_CALLS: &[&str] = &[
+    "get_",
+    "fetch_",
+    "read_",
+    "load_",
+    "lookup_",
+    "resolve_",
+    "retrieve_",
+];
+
+/// Type signatures commonly used to declare a secret handle instead of a literal.
+const SECRET_TYPE_WRAPPERS: &[&str] = &[
+    "Option",
+    "Vec",
+    "Box",
+    "Arc",
+    "Rc",
+    "Cow",
+    "Cell",
+    "RefCell",
+    "Mutex",
+    "RwLock",
+    "HashMap",
+    "HashSet",
+    "BTreeMap",
+    "BTreeSet",
+    "String",
+    "SecretString",
+    "SecretVec",
+];
+
 fn is_non_secret_code_expression(value: &str) -> bool {
     let trimmed = value.trim();
     if trimmed.is_empty() || trimmed.starts_with("[REDACTED:") {
         return true;
     }
-    // Template placeholders such as `${API_KEY}`, `$ENV_VAR`, `<YOUR_TOKEN>`, or `{{secret}}`.
-    if trimmed.starts_with("${")
-        || trimmed.starts_with('$')
-        || trimmed.starts_with("{{")
-        || (trimmed.starts_with('<') && trimmed.ends_with('>'))
+    // Only skip values that are provably a placeholder, a runtime lookup or a type
+    // signature. Punctuation alone (`(`, `<`, `::`, ...) is not evidence of code:
+    // treating any such character as code silently leaked real secrets.
+    is_template_placeholder(trimmed)
+        || is_known_secret_lookup(trimmed)
+        || is_secret_type_signature(trimmed)
+}
+
+fn is_template_placeholder(value: &str) -> bool {
+    if let Some(inner) = value
+        .strip_prefix("${")
+        .and_then(|rest| rest.strip_suffix('}'))
+    {
+        return is_placeholder_body(inner);
+    }
+    if let Some(inner) = value
+        .strip_prefix("{{")
+        .and_then(|rest| rest.strip_suffix("}}"))
+    {
+        return is_placeholder_body(inner);
+    }
+    if let Some(name) = value.strip_prefix('$') {
+        return is_identifier(name);
+    }
+    if let Some(inner) = value
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+    {
+        return !inner.is_empty()
+            && inner.chars().all(|c| {
+                c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | ' ')
+            });
+    }
+    false
+}
+
+fn is_placeholder_body(value: &str) -> bool {
+    !value.is_empty() && !value.contains(['\n', '\r'])
+}
+
+fn is_identifier(value: &str) -> bool {
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_known_secret_lookup(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    if SECRET_LOOKUP_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
     {
         return true;
     }
-    // Common typed signatures or runtime lookups (`Option<String>`, `env::var(...)`, `os.getenv(...)`).
-    if trimmed.contains("::")
-        || trimmed.contains('(')
-        || trimmed.contains(')')
-        || trimmed.contains('<')
-        || trimmed.contains('>')
-        || trimmed.contains("${")
-    {
+    let Some(open) = lower.find('(') else {
+        return false;
+    };
+    let callee = &lower[..open];
+    SECRET_LOOKUP_CALLS
+        .iter()
+        .any(|prefix| callee.starts_with(prefix))
+}
+
+fn is_secret_type_signature(value: &str) -> bool {
+    if value.contains(['(', ')', '"', '\'']) {
+        return false;
+    }
+    if SECRET_TYPE_WRAPPERS.contains(&value) {
         return true;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    lower.starts_with("env.")
-        || lower.starts_with("process.env")
-        || lower.starts_with("os.environ")
-        || lower.starts_with("os.getenv")
-        || lower.starts_with("config.")
-        || lower.starts_with("settings.")
-        || lower.starts_with("self.")
-        || lower.starts_with("this.")
-        || lower.starts_with("props.")
-        || lower.starts_with("args.")
+    SECRET_TYPE_WRAPPERS.iter().any(|wrapper| {
+        value
+            .strip_prefix(wrapper)
+            .is_some_and(|rest| rest.starts_with('<') && rest.ends_with('>'))
+    })
 }
 
 pub(crate) fn is_sensitive_path(path: &Path) -> bool {
@@ -619,12 +717,68 @@ mod tests {
     }
 
     #[test]
+    fn redacts_secret_values_that_look_like_code() {
+        let scanner = SecretScanner::new(&[]).unwrap();
+        let cases = [
+            (r#"password = "hunter2(super)api""#, "hunter2(super)api"),
+            (r#"api_key = "abc<def>ghij""#, "abc<def>ghij"),
+            (r#"secret = "a::bcdefghij""#, "a::bcdefghij"),
+            (r#"client_secret = "ab(cd)efghij""#, "ab(cd)efghij"),
+        ];
+        for (input, secret) in cases {
+            let (value, changed) = scanner.redact(input);
+            assert!(changed, "no redaction for {input}");
+            assert!(!value.contains(secret), "leaked {secret} in {value}");
+            assert!(
+                value.contains("[REDACTED:SECRET]"),
+                "missing placeholder in {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_skipping_placeholders_types_and_runtime_lookups() {
+        let scanner = SecretScanner::new(&[]).unwrap();
+        for input in [
+            r#"password = "${API_TOKEN}""#,
+            r#"password = "{{vault.token}}""#,
+            r#"password = "<YOUR_TOKEN>""#,
+            r#"password = "$DB_PASSWORD""#,
+            "password: Option<String>,",
+            "password = get_password();",
+            r#"password = os.getenv("DB_PASSWORD");"#,
+            r#"password = std::env::var("DB_PASSWORD")?;"#,
+            "password = config.get_secret();",
+        ] {
+            let (value, changed) = scanner.redact(input);
+            assert!(!changed, "unexpected redaction for {input}: {value}");
+        }
+    }
+
+    #[test]
+    fn redacts_common_authorization_schemes() {
+        let scanner = SecretScanner::new(&[]).unwrap();
+        let token = ["dXNlcjpz", "dXBlcnNlY3JldA=="].concat();
+        for input in [
+            format!("Authorization: Basic {token}"),
+            format!("authorization = \"Token {token}\""),
+            format!("AUTHORIZATION: NTLM {token}"),
+            format!("Proxy-Authorization: Bearer {token}"),
+        ] {
+            let (value, changed) = scanner.redact(&input);
+            assert!(changed, "no redaction for {input}");
+            assert!(!value.contains(&token), "leaked token in {value}");
+        }
+    }
+
+    #[test]
     fn excludes_sensitive_files_and_directories() {
         assert!(is_sensitive_path(Path::new("/repo/.env.production")));
         assert!(is_sensitive_path(Path::new("/repo/server.pem")));
         assert!(is_sensitive_path(Path::new("/repo/terraform.tfstate")));
         assert!(is_sensitive_path(Path::new("/repo/.aws/config")));
         assert!(is_sensitive_path(Path::new("/repo/secrets.yaml")));
+        assert!(is_sensitive_path(Path::new("/repo/.git/config")));
         assert!(!is_sensitive_path(Path::new("/repo/src/main.rs")));
     }
 

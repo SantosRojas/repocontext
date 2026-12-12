@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo. Sin cambios de código todavía.
-**Progreso:** 0 / 23 tareas · Fase 0: 0/9 · Fase 1: 0/9 · Fase 2: 0/5
+**Progreso:** 2 / 23 tareas · Fase 0: 2/9 · Fase 1: 0/9 · Fase 2: 0/5 (F2-04 parcial: PHP)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -160,7 +160,7 @@ al matching (`inspect.rs:791-793`); 72 tests verdes; sin `unsafe`.
 Criterio de fase: cerrar las fugas demostradas, dejar el terreno reproducible y alinear docs.
 Ningún cambio de API pública.
 
-- [ ] **F0-01 · S1 · Endurecer la heurística de redacción**
+- [x] **F0-01 · S1 · Endurecer la heurística de redacción**
   - Archivos: `repocontext-core/src/security.rs` (`is_non_secret_code_expression`, `patterns`).
   - Acción: limitar el skip a construcciones conocidas (`env.`, `process.env`, `os.getenv`, `config.`,
     `Option<...>`, llamadas completas `foo(...)`) y placeholders `${...}`, `{{...}}`, `<YOUR_TOKEN>`;
@@ -168,14 +168,23 @@ Ningún cambio de API pública.
   - Aceptación: `password = "hunter2(super)api"`, `api_key = "abc<def>ghij"`, `secret = "a::bcdefghij"`
     y `client_secret = "ab(cd)efghij"` se redactan; `password = get_password()` sigue sin redactarse.
   - Verificación: `cargo test -p repocontext-core security` + casos nuevos de regresión.
+  - **Evidencia 2026-12-12:** `is_non_secret_code_expression` reescrita con allowlist de placeholders,
+    lookups y tipos; tests `redacts_secret_values_that_look_like_code` y
+    `keeps_skipping_placeholders_types_and_runtime_lookups`. Prueba CLI: los cuatro valores salen como
+    `[REDACTED:SECRET]`; `${API_TOKEN}` y `get_password()` intactos.
 
-- [ ] **F0-02 · S2 · `Authorization` genérico y bloqueo de `.git`**
+- [x] **F0-02 · S2 · `Authorization` genérico y bloqueo de `.git`**
   - Archivos: `security.rs` (patrón de autorización, `SENSITIVE_DIRECTORIES`), `inspect.rs` (lectura).
   - Acción: patrón `Basic|Bearer|Token|Digest|NTLM` con valor opaco; bloquear `.git/**` (al menos
     `config`, `credentials`, `hooks`, `objects/info`) en `read_filtered_file` y `read_file_range`.
   - Aceptación: `Authorization: Basic dXNlcjpzdXBlcnNlY3JldA==` se redacta; leer `.git/config` devuelve
     error explícito; `pack` sigue excluyendo `.git`.
   - Verificación: test unitario de redacción + test de integración con repo `git init` temporal.
+  - **Evidencia 2026-12-12:** patrón único para `Basic|Bearer|Token|NTLM` (Digest se descartó: sus
+    parámetros estructurados producían una redacción parcial); `.git` añadido a
+    `SENSITIVE_DIRECTORIES`. Tests `redacts_common_authorization_schemes`,
+    `excludes_sensitive_files_and_directories` y `read_filtered_file_blocks_git_internal_state`
+    (tempdir con `.git/config`). Prueba CLI: lectura bloqueada con `lectura bloqueada: archivo sensible`.
 
 - [ ] **F0-03 · S6 · Drenar `stderr` en `run_git_stdout_bytes`**
   - Archivos: `git.rs`.
@@ -376,6 +385,10 @@ API compatible o versionada; CI verde en la matriz.
   omisión de cuerpos; test de regresión, README/LIMITATIONS/CHANGELOG actualizados.
   `cargo test --workspace` 73/73, `cargo clippy --workspace --all-targets -- -D warnings` y
   `cargo fmt --all -- --check` verdes.
+- **2026-12-12:** F0-01 y F0-02 cerradas. Redacción endurecida (placeholders/tipos/lookups como única
+  allowlist) y cabeceras `Basic/Token/NTLM`; `.git/**` bloqueado. Tests de regresión y reproducción CLI
+  verificada. `cargo test --workspace` 77/77, `clippy -D warnings` y `fmt --check` verdes.
+  Estado: 2/23 tareas.
 
 ---
 

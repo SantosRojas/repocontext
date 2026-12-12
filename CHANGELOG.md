@@ -39,6 +39,8 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 - **Plantillas `.env`**: `.env.example`, `.env.sample`, `.env.template` y `.env.dist` se incluyen por defecto; `.env` reales y variantes de entorno continúan bloqueados.
 
 ### Fixed
+- **Redacción de secretos con puntuación de código**: valores como `hunter2(super)api`, `abc<def>ghij`, `a::bcdefghij` o `ab(cd)efghij` ya no se omiten por contener `()`, `<>` o `::`; solo se conservan placeholders (`${...}`, `{{...}}`, `<UPPER>`, `$VAR`), tipos (`Option<String>`, `String`) y lecturas de runtime (`env::var`, `os.getenv`, `get_password()`).
+- **Cabeceras `Authorization` y estado Git**: se redactan `Basic`, `Token` y `NTLM` además de `Bearer`; `.git/**` queda bloqueado en lectura individual y por lotes.
 - **Rutas Windows case-insensitive**: `read`, `outline` y MCP `read_filtered_file` aceptan rutas absolutas dentro de la raíz permitida independientemente de mayúsculas/minúsculas (tanto en forma `C:\...` como `\\?\C:\...`).
 - **Inferencia de raíz en `outline`**: resuelve la raíz desde el directorio de trabajo o el ancestro más cercano con `repocontext.toml`/`.git`, aplicando los patrones personalizados de secretos sin exigir `--root`.
 - **Etiqueta de tokenizer en CLI**: el resumen (`exactos` vs `estimados`) usa el modelo efectivo (`report.model`) resuelto tras aplicar `repocontext.toml`.
