@@ -12,8 +12,8 @@ use regex::RegexBuilder;
 
 use crate::{
     AuditReport, BatchFileItem, BatchFileRequest, BatchReadResult, DiffResult, Error, FileAudit,
-    FileEntry, FileList, FileSlice, OutlineBatchResult, PackChunk, PackConfig, PackMode,
-    PackOverrides, PackReport, PackResult, ProjectTree, RepositoryMetadata, Result,
+    FileEntry, FileList, FileSlice, OutlineBatchResult, OutputFormat, PackChunk, PackConfig,
+    PackMode, PackOverrides, PackReport, PackResult, ProjectTree, RepositoryMetadata, Result,
     SearchFileCount, SearchMatch, SearchMode, SearchOptions, SearchResult, SplitPackResult,
     SymbolOutline,
     compress::{compress_source, extract_symbols_outline},
@@ -693,105 +693,135 @@ fn merge_overrides_with_project(
         };
     };
 
-    // Untrusted repository configs supply defaults when the operator omitted a flag,
-    // and their resource limits are always capped at the built-in safe defaults.
-    let operator_max_tokens = overrides.max_tokens;
-    let effective_max_tokens = match (operator_max_tokens, project.pack.max_tokens) {
-        (Some(op), _) => Some(op),
-        (None, Some(proj)) => Some(proj),
-        (None, None) => None,
-    };
-
-    PackConfig {
-        mode: overrides.mode.unwrap_or(project.pack.mode),
-        format: overrides.format.unwrap_or(project.pack.format),
-        max_tokens: effective_max_tokens,
-        max_file_bytes: overrides
-            .max_file_bytes
-            .unwrap_or_else(|| project.pack.max_file_bytes.min(defaults.max_file_bytes)),
-        max_total_bytes: overrides
-            .max_total_bytes
-            .unwrap_or_else(|| project.pack.max_total_bytes.min(defaults.max_total_bytes)),
-        max_files: overrides
-            .max_files
-            .unwrap_or_else(|| project.pack.max_files.min(defaults.max_files)),
-        include_patterns: overrides
-            .include_patterns
-            .clone()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| project.pack.include_patterns.clone()),
-        exclude_patterns: overrides
-            .exclude_patterns
-            .clone()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| project.pack.exclude_patterns.clone()),
-        // A repository-controlled config can never turn ignored files on or disable redaction.
-        include_ignored: overrides
-            .include_ignored
-            .unwrap_or(defaults.include_ignored),
-        redact_secrets: overrides.redact_secrets.unwrap_or(defaults.redact_secrets),
-        include_tree: overrides.include_tree.unwrap_or(project.pack.include_tree),
-        model: overrides
-            .model
-            .clone()
-            .unwrap_or_else(|| project.pack.model.clone()),
-        // Determinism and diffing are operator/CLI concerns; untrusted project
-        // configs cannot set them.
-        deterministic: overrides.deterministic.unwrap_or(defaults.deterministic),
-        changed_since: overrides.changed_since.clone(),
-        include_lockfiles: overrides
-            .include_lockfiles
-            .unwrap_or(project.pack.include_lockfiles),
-    }
+    // Build effective config from operator overrides, project config, and defaults.
+    // Security controls (include_ignored, redact_secrets) are never delegated to project config.
+    build_effective_config(
+        overrides.mode,
+        overrides.format,
+        overrides.max_tokens,
+        overrides.max_file_bytes,
+        overrides.max_total_bytes,
+        overrides.max_files,
+        overrides.include_patterns.clone().filter(|v| !v.is_empty()),
+        overrides.exclude_patterns.clone().filter(|v| !v.is_empty()),
+        overrides.include_ignored,
+        overrides.redact_secrets,
+        overrides.include_tree,
+        overrides.model.clone(),
+        overrides.deterministic,
+        overrides.changed_since.clone(),
+        overrides.include_lockfiles,
+        &project.pack,
+        &defaults,
+    )
 }
 
+/// Apply project config as defaults to an operator-provided PackConfig.
 fn apply_project_config(
     mut effective: PackConfig,
     project_config: &crate::ProjectConfig,
 ) -> PackConfig {
-    // Project configuration supplies defaults. Explicit values win; project
-    // resource limits are capped at built-in safe defaults so an untrusted clone cannot
-    // enlarge the memory/file budget selected by the operator.
-    if effective.exclude_patterns.is_empty() {
-        effective.exclude_patterns = project_config.pack.exclude_patterns.clone();
-    }
+    let defaults = PackConfig::default();
+    let project = &project_config.pack;
+
+    // Fill empty/unset fields from project config, with caps at built-in defaults.
     if effective.include_patterns.is_empty() {
-        effective.include_patterns = project_config.pack.include_patterns.clone();
+        effective.include_patterns = project.include_patterns.clone();
+    }
+    if effective.exclude_patterns.is_empty() {
+        effective.exclude_patterns = project.exclude_patterns.clone();
     }
     if effective.max_tokens.is_none() {
-        effective.max_tokens = project_config.pack.max_tokens;
+        effective.max_tokens = project.max_tokens;
     }
-    let defaults = PackConfig::default();
     if effective.max_file_bytes == defaults.max_file_bytes {
-        effective.max_file_bytes = project_config
-            .pack
-            .max_file_bytes
-            .min(defaults.max_file_bytes);
+        effective.max_file_bytes = project.max_file_bytes.min(defaults.max_file_bytes);
     }
     if effective.max_total_bytes == defaults.max_total_bytes {
-        effective.max_total_bytes = project_config
-            .pack
-            .max_total_bytes
-            .min(defaults.max_total_bytes);
+        effective.max_total_bytes = project.max_total_bytes.min(defaults.max_total_bytes);
     }
     if effective.max_files == defaults.max_files {
-        effective.max_files = project_config.pack.max_files.min(defaults.max_files);
+        effective.max_files = project.max_files.min(defaults.max_files);
     }
     if effective.mode == PackMode::Full {
-        effective.mode = project_config.pack.mode;
+        effective.mode = project.mode;
     }
     if effective.format == crate::OutputFormat::Xml {
-        effective.format = project_config.pack.format;
+        effective.format = project.format;
     }
     if effective.model == defaults.model {
-        effective.model = project_config.pack.model.clone();
+        effective.model = project.model.clone();
     }
     if !effective.include_lockfiles {
-        effective.include_lockfiles = project_config.pack.include_lockfiles;
+        effective.include_lockfiles = project.include_lockfiles;
     }
-    // A repository-controlled config can never turn ignored files on or disable redaction.
-    effective.include_tree = effective.include_tree && project_config.pack.include_tree;
+    // Security controls: project config can only restrict, not expand.
+    effective.include_tree = effective.include_tree && project.include_tree;
+    // include_ignored and redact_secrets are never delegated to project config.
     effective
+}
+
+/// Core config merging logic shared by merge_overrides_with_project and apply_project_config.
+/// All resource limits are capped at built-in safe defaults. Security controls are never
+/// delegated to project config.
+#[allow(clippy::too_many_arguments)]
+fn build_effective_config(
+    op_mode: Option<PackMode>,
+    op_format: Option<OutputFormat>,
+    op_max_tokens: Option<usize>,
+    op_max_file_bytes: Option<u64>,
+    op_max_total_bytes: Option<u64>,
+    op_max_files: Option<usize>,
+    op_include_patterns: Option<Vec<String>>,
+    op_exclude_patterns: Option<Vec<String>>,
+    op_include_ignored: Option<bool>,
+    op_redact_secrets: Option<bool>,
+    op_include_tree: Option<bool>,
+    op_model: Option<String>,
+    op_deterministic: Option<bool>,
+    op_changed_since: Option<String>,
+    op_include_lockfiles: Option<bool>,
+    project: &PackConfig,
+    defaults: &PackConfig,
+) -> PackConfig {
+    // Operator values win; project config provides defaults; capped at built-in defaults.
+    let mode = op_mode.unwrap_or(project.mode);
+    let format = op_format.unwrap_or(project.format);
+    let max_tokens = op_max_tokens.or(project.max_tokens);
+    let max_file_bytes =
+        op_max_file_bytes.unwrap_or_else(|| project.max_file_bytes.min(defaults.max_file_bytes));
+    let max_total_bytes =
+        op_max_total_bytes.unwrap_or_else(|| project.max_total_bytes.min(defaults.max_total_bytes));
+    let max_files = op_max_files.unwrap_or_else(|| project.max_files.min(defaults.max_files));
+    let include_patterns = op_include_patterns.unwrap_or_else(|| project.include_patterns.clone());
+    let exclude_patterns = op_exclude_patterns.unwrap_or_else(|| project.exclude_patterns.clone());
+    // Security controls: operator wins, then defaults; project config never sets these.
+    let include_ignored = op_include_ignored.unwrap_or(defaults.include_ignored);
+    let redact_secrets = op_redact_secrets.unwrap_or(defaults.redact_secrets);
+    let include_tree = op_include_tree.unwrap_or(project.include_tree);
+    let model = op_model.unwrap_or_else(|| project.model.clone());
+    // Determinism and diffing are operator/CLI concerns.
+    let deterministic = op_deterministic.unwrap_or(defaults.deterministic);
+    let changed_since = op_changed_since;
+    let include_lockfiles = op_include_lockfiles.unwrap_or(project.include_lockfiles);
+
+    PackConfig {
+        mode,
+        format,
+        max_tokens,
+        max_file_bytes,
+        max_total_bytes,
+        max_files,
+        include_patterns,
+        exclude_patterns,
+        include_ignored,
+        redact_secrets,
+        include_tree,
+        model,
+        deterministic,
+        changed_since,
+        include_lockfiles,
+    }
 }
 
 pub fn read_filtered_file(

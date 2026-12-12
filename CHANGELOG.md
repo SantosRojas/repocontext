@@ -14,6 +14,7 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 - **`--ref` actionable error** for local repositories: suggests `--changed-since` instead of confusing "remote not allowed".
 
 ### Fixed
+- **Configuración unificada**: `build_effective_config` centraliza la precedencia (operador > proyecto > defaults) con límites siempre capeados; `include_ignored` y `redact_secrets` nunca delegados al proyecto.
 - **`read_file_range` por streaming**: `BufReader` + `take()` lee solo hasta `end_line` con tope de bytes; cuenta líneas totales con pase rápido separado; evita cargar archivos enteros para rangos pequeños.
 - **Canonicalización de raíz única**: `ensure_within_root_canonical` evita `canonicalize()` repetido en búsquedas, outlines y lecturas batch; usado en `search_repository`, `outline_repository`, `read_repo_files_batch`.
 - **Metadatos escapados en Markdown/texto**: campos `name`, `source`, `commit`, `analyzed_at` se escapan en `render_markdown` (backticks → fullwidth, newlines → espacio) y `render_text` (newlines → espacio) para evitar salida rota.
