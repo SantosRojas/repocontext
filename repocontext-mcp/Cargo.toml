@@ -12,6 +12,7 @@ readme = "../README.md"
 
 [dependencies]
 anyhow.workspace = true
+blake3.workspace = true
 repocontext-core = { version = "0.1.0", path = "../repocontext-core" }
 rmcp.workspace = true
 serde.workspace = true

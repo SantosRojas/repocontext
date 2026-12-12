@@ -1354,6 +1354,7 @@ name = "repocontext-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "repocontext-core",
  "rmcp",
  "serde",

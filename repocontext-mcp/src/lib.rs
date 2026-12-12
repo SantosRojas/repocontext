@@ -1,5 +1,8 @@
 //! MCP adapter. All repository operations are delegated to `repocontext-core`.
 
+#![forbid(unsafe_code)]
+#![warn(clippy::all)]
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -297,7 +300,8 @@ pub struct DiffArgs {
 struct RootSummary {
     index: usize,
     name: String,
-    path: String,
+    /// Opaque identifier for the root; absolute path is not exposed to callers.
+    root_id: String,
 }
 
 impl McpServer {
@@ -353,17 +357,20 @@ impl McpServer {
             .iter()
             .enumerate()
             .map(|(index, root)| {
-                let raw = root.to_string_lossy();
-                let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned();
                 let name = root
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or(".")
                     .to_owned();
+                // Opaque root identifier: directory name with a short hash of the canonical path
+                // so callers can distinguish roots without exposing absolute paths.
+                let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
+                let hash = blake3::hash(canonical.to_string_lossy().as_bytes());
+                let root_id = format!("{}-{}", name, &hash.to_hex()[..8]);
                 RootSummary {
                     index,
                     name,
-                    path: clean,
+                    root_id,
                 }
             })
             .collect()
@@ -400,10 +407,7 @@ impl McpServer {
                 .iter()
                 .any(|root| canonical.starts_with(root))
             {
-                return Err(format!(
-                    "access denied: {} is outside --allow-root",
-                    canonical.display()
-                ));
+                return Err("access denied: path is outside --allow-root".into());
             }
             return Ok(canonical.to_string_lossy().into_owned());
         }
@@ -439,9 +443,15 @@ impl McpServer {
             return Ok(matches[0].to_string_lossy().into_owned());
         }
         if matches.len() > 1 {
+            // Do not expose absolute paths in errors; only root names.
             let options = matches
                 .iter()
-                .map(|p| p.display().to_string())
+                .map(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("?")
+                        .to_owned()
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             return Err(format!(

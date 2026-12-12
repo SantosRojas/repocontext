@@ -6,10 +6,19 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 ## [Unreleased]
 
+### Added
+- **CI pipeline**: GitHub Actions workflow with `fmt`, `clippy -D warnings`, `test` on Linux and Windows, and MCP stdout purity check.
+- **`forbid(unsafe_code)`** in all crates (`repocontext-core`, `repocontext-mcp`, `repocontext-cli`).
+- **Opaque root identifiers** in MCP: `list_roots` and resource `repocontext://roots` now return `root_id` (opaque) instead of absolute paths; error messages sanitized to not leak absolute paths.
+- **`omitted_truncated` flag** in `PackReport`: set to `true` when omitted list hits 512-entry cap with a warning.
+- **`--ref` actionable error** for local repositories: suggests `--changed-since` instead of confusing "remote not allowed".
+
+### Fixed
+- **`git diff` acotado en memoria**: la salida se lee por streaming con tope `max_bytes + 64 KiB`; al superarse se termina Git y el parche se marca como truncado, descartando la última línea o ruta incompleta antes de redactar.
+- **`include_patterns` del proyecto no reactivan `target/` ni `node_modules/`**: los patrones de `repocontext.toml` que podrían incluir directorios excluidos por defecto se descartan; un `--include` explícito del operador mantiene el bypass.
+
 ### Changed
 - **Selección por relevancia antes de leer**: `pack` ordena los candidatos por ruta y lenguaje antes de reservar `max_total_bytes`, y limita la lectura a `2× max_tokens` estimados cuando hay presupuesto de tokens. La salida sigue ordenada por ruta.
-
-### Added
 - **Búsqueda, listado y lectura por rangos** (`search_repository`, `list_repository_files`, `read_file_range` en `repocontext-core`; comandos CLI `search`, `list`, `read-range`; tools MCP `search_repository`, `list_files`, `read_file_range`):
   - Búsqueda literal o regex con límites de consulta, memoria de regex, resultados y `max_total_bytes`, siempre con redacción de secretos.
   - Lectura por rangos acotada a 5 000 líneas por llamada con reporte de truncado para paginación.

@@ -1,6 +1,9 @@
 //! Domain layer for repository discovery, safe inspection and LLM context generation.
 //! This crate intentionally has no dependency on CLI or MCP transports.
 
+#![forbid(unsafe_code)]
+#![warn(clippy::all)]
+
 mod compress;
 mod config;
 mod error;

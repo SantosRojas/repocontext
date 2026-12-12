@@ -1,3 +1,8 @@
+//! CLI entry point.
+
+#![forbid(unsafe_code)]
+#![warn(clippy::all)]
+
 use std::{
     fs,
     io::{self, ErrorKind, Write},
