@@ -7,7 +7,8 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 ## [Unreleased]
 
 ### Added
-- **CI pipeline**: GitHub Actions workflow with `fmt`, `clippy -D warnings`, `test` on Linux and Windows, and MCP stdout purity check.
+- **CI pipeline**: GitHub Actions workflow with `fmt`, `clippy -D warnings`, `test` on Linux, Windows and macOS, `cargo deny`, `cargo audit`, an MSRV 1.90 job, and an MCP stdout purity check that fails if the server writes anything to `stdout`.
+- **Dependency security baseline**: `cargo deny check` and `cargo audit` pass with no advisories. `serde`/`serde_core`/`serde_derive` upgraded to 1.0.230 and `serde_json` to 1.0.157 (RUSTSEC-2026-0649/0650/0659); `chrono` (RUSTSEC-2026-0543, unmaintained) replaced by `jiff` for `analyzed_at`.
 - **`forbid(unsafe_code)`** in all crates (`repocontext-core`, `repocontext-mcp`, `repocontext-cli`).
 - **Opaque root identifiers** in MCP: `list_roots` and resource `repocontext://roots` now return `root_id` (opaque) instead of absolute paths; error messages sanitized to not leak absolute paths.
 - **`omitted_truncated` flag** in `PackReport`: set to `true` when omitted list hits 512-entry cap with a warning.

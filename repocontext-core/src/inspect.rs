@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-use chrono::Utc;
+use jiff::Timestamp;
 use rayon::prelude::*;
 use regex::RegexBuilder;
 
@@ -1648,7 +1648,7 @@ fn metadata_from_resolved(
         analyzed_at: if deterministic {
             String::new()
         } else {
-            Utc::now().to_rfc3339()
+            Timestamp::now().to_string()
         },
         mode,
     }

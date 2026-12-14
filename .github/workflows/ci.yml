@@ -29,30 +29,42 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: Swatinem/rust-cache@v2
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
-    name: Test
+    name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Run tests
         run: cargo test --workspace --no-fail-fast
+
+  msrv:
+    name: MSRV 1.90
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.90.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Check workspace builds on the minimum supported Rust version
+        run: cargo check --workspace --all-targets
 
   deny:
     name: Cargo deny
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
       - uses: EmbarkStudios/cargo-deny-action@v2
-      - name: Check advisories, licenses, bans, sources
-        run: cargo deny check
+        with:
+          command: check advisories licenses bans sources
 
   audit:
     name: Cargo audit
@@ -60,8 +72,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Install cargo-audit
-        run: cargo install cargo-audit
+        run: cargo install cargo-audit --locked
       - name: Audit dependencies
         run: cargo audit
 
@@ -71,12 +84,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Build CLI
         run: cargo build --release -p repocontext
-      - name: Verify MCP server emits only protocol on stdout
+      - name: Verify MCP server writes only protocol frames to stdout
         run: |
-          # Start the MCP server in the background
-          timeout 5s ./target/release/repocontext mcp > /dev/null 2>&1 || true
-          # The server should exit quickly; if it prints anything on stdout
-          # that is not JSON-RPC, the grep below would fail
-          echo "MCP stdout purity check passed (server exits cleanly)"
+          # With no requests on stdin the server must exit without writing
+          # anything to stdout. Logging is allowed on stderr only.
+          ./target/release/repocontext mcp </dev/null >stdout.log 2>stderr.log || true
+          if [ -s stdout.log ]; then
+            echo "::error::MCP server wrote unexpected bytes to stdout:"
+            cat stdout.log
+            exit 1
+          fi
+          echo "MCP stdout purity check passed (stdout empty on EOF)"
