@@ -1,0 +1,793 @@
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+use pathdiff::diff_paths;
+
+use crate::{
+    Error, FileAudit, PackConfig, PackMode, PackOverrides, PackReport, RepositoryMetadata, Result,
+    compress::compress_source,
+    git::{RepoSource, changed_files_since_with_options, resolve_source, validate_diff_base},
+    security::{SecretScanner, ensure_within_root, is_sensitive_path},
+    tokens::TokenCounter,
+    walker::{DiscoveredFile, discover_files, is_lockfile_name},
+};
+
+pub fn relativize_to_root(root: &Path, canonical: &Path) -> String {
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    canonical
+        .strip_prefix(&canonical_root)
+        .map(|path| path.to_string_lossy().replace("\\", "/"))
+        .unwrap_or_else(|_| {
+            canonical
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| ".".to_owned())
+        })
+}
+
+pub struct LoadedFile {
+    pub discovered: DiscoveredFile,
+    pub content: String,
+    pub tokens: usize,
+    pub lines: usize,
+    pub redacted: bool,
+    pub language: String,
+    pub lfs_pointer: bool,
+}
+
+pub enum PrepareOutcome {
+    Loaded(LoadedFile),
+    Oversized(String),
+    Sensitive(String),
+    Binary(String),
+    InvalidUtf8(String),
+    Omitted(String, String), // path, reason
+    Error(Error),
+}
+
+pub struct PreparedRepository {
+    pub metadata: RepositoryMetadata,
+    pub report: PackReport,
+    pub selected: Vec<LoadedFile>,
+    pub effective: PackConfig,
+}
+
+pub enum ConfigInput {
+    Direct(PackConfig),
+    Overrides(PackOverrides),
+}
+
+impl ConfigInput {
+    pub fn resolve(self, project_config: Option<&crate::ProjectConfig>) -> Result<PackConfig> {
+        match self {
+            Self::Direct(config) => {
+                validate_limits(&config)?;
+                let effective = project_config
+                    .map(|project| apply_project_config(config.clone(), project))
+                    .unwrap_or(config);
+                validate_limits(&effective)?;
+                Ok(effective)
+            }
+            Self::Overrides(overrides) => {
+                let effective = merge_overrides_with_project(&overrides, project_config);
+                validate_limits(&effective)?;
+                Ok(effective)
+            }
+        }
+    }
+}
+
+pub fn load_project_config_for_walk(root: &Path) -> Result<Option<crate::ProjectConfig>> {
+    let config_path = root.join("repocontext.toml");
+    if !config_path.is_file() {
+        return Ok(None);
+    }
+    let text =
+        fs::read_to_string(&config_path).map_err(|e| crate::error::io_error(&config_path, e))?;
+    let config: crate::ProjectConfig = toml::from_str(&text)
+        .map_err(|e| Error::Processing(format!("repocontext.toml inválido: {e}")))?;
+    Ok(Some(config))
+}
+
+pub fn prepare_repository(
+    source: &str,
+    revision: Option<String>,
+    config_input: ConfigInput,
+) -> Result<PreparedRepository> {
+    let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
+    let canonical_root = resolved
+        .path
+        .canonicalize()
+        .map_err(|e| crate::error::io_error(&resolved.path, e))?;
+
+    let project_config = load_project_config_for_walk(&resolved.path)?;
+    let effective = config_input.resolve(project_config.as_ref())?;
+
+    let custom_patterns = project_config
+        .as_ref()
+        .map(|config| config.secrets.custom_patterns.clone())
+        .unwrap_or_default();
+    let scanner = SecretScanner::new(&custom_patterns)?;
+
+    let (discovered_files, mut walk_warnings, sensitive_files): (
+        Vec<DiscoveredFile>,
+        Vec<String>,
+        Vec<String>,
+    ) = discover_filtered_files(&resolved.path, &effective)?;
+
+    let mut candidates: Vec<LoadedFile> = Vec::with_capacity(discovered_files.len());
+
+    let token_counter = TokenCounter::for_model(&effective.model);
+
+    let mut walk_omitted: Vec<(String, String)> = Vec::new();
+
+    for file in discovered_files {
+        let outcome = read_and_prepare(&file, &resolved.path, &effective, &scanner, token_counter);
+        match outcome {
+            PrepareOutcome::Loaded(file) => {
+                if file.lfs_pointer {
+                    push_report_warning(
+                        &mut walk_warnings,
+                        format!(
+                            "{} es un puntero LFS; el contenido real no se descargó ni se incluye en el contexto",
+                            file.discovered.relative
+                        ),
+                    );
+                }
+                candidates.push(file);
+            }
+            PrepareOutcome::Oversized(path) => {
+                push_report_warning(
+                    &mut walk_warnings,
+                    format!(
+                        "{} ({} bytes) supera max_file_bytes={}; omitido",
+                        path, file.bytes, effective.max_file_bytes
+                    ),
+                );
+            }
+            PrepareOutcome::Sensitive(path) => {
+                push_report_warning(
+                    &mut walk_warnings,
+                    format!("{} bloqueado: archivo sensible", path),
+                );
+            }
+            PrepareOutcome::Binary(path) => {
+                push_report_warning(&mut walk_warnings, format!("{} es binario; omitido", path));
+            }
+            PrepareOutcome::InvalidUtf8(path) => {
+                push_report_warning(
+                    &mut walk_warnings,
+                    format!("{} no es UTF-8 válido; omitido", path),
+                );
+            }
+            PrepareOutcome::Error(err) => {
+                push_report_warning(
+                    &mut walk_warnings,
+                    format!("{} error de lectura: {}", file.relative, err),
+                );
+            }
+            PrepareOutcome::Omitted(path, reason) => {
+                walk_omitted.push((path, reason));
+            }
+        }
+    }
+
+    candidates.sort_by(|a, b| {
+        let score_a = relevance_score(a);
+        let score_b = relevance_score(b);
+        score_b.cmp(&score_a)
+    });
+
+    let read_budget = effective
+        .max_tokens
+        .map(|t| t.saturating_mul(8))
+        .unwrap_or(effective.max_total_bytes as usize);
+
+    let mut selected = Vec::new();
+    let candidates_len = candidates.len();
+    let mut report = PackReport {
+        model: effective.model.clone(),
+        ..PackReport::default()
+    };
+    report.warnings.extend(walk_warnings.into_iter().take(128));
+
+    if resolved.path.join(".gitmodules").is_file() {
+        push_report_warning(
+            &mut report.warnings,
+            "se detectó .gitmodules; los contenidos de submódulos no se expanden (se requiere clonarlos por separado)".into(),
+        );
+    }
+
+    for path in sensitive_files {
+        push_omitted(
+            &mut report,
+            path.to_string(),
+            "archivo sensible".to_string(),
+        );
+    }
+
+    // Merge omitted items from the walk phase (e.g., lockfiles)
+    for (path, reason) in walk_omitted {
+        push_omitted(&mut report, path, reason);
+    }
+
+    let mut bytes_read = 0_u64;
+
+    for file in candidates {
+        if bytes_read.saturating_add(file.discovered.bytes) > read_budget as u64 {
+            push_omitted(
+                &mut report,
+                file.discovered.relative.clone().to_string(),
+                "presupuesto de lectura agotado".to_string(),
+            );
+            continue;
+        }
+        bytes_read = bytes_read.saturating_add(file.discovered.bytes);
+
+        let compressed = if effective.mode == PackMode::Compressed {
+            compress_source(
+                &canonical_root.join(&file.discovered.relative),
+                &file.content,
+            )
+        } else {
+            file.content.clone()
+        };
+        let tokens = token_counter.count(&compressed);
+        let lines = compressed.lines().count();
+        let redacted = file.redacted;
+
+        report.included_files += 1;
+        report.total_bytes = report.total_bytes.saturating_add(file.discovered.bytes);
+        report.estimated_tokens = report.estimated_tokens.saturating_add(tokens);
+        if redacted {
+            report.redacted_files += 1;
+        }
+        report.files.push(FileAudit {
+            path: camino::Utf8PathBuf::from(file.discovered.relative.clone()),
+            bytes: file.discovered.bytes,
+            lines,
+            tokens,
+            language: file.language.clone(),
+        });
+
+        selected.push(LoadedFile {
+            discovered: file.discovered,
+            content: compressed,
+            tokens,
+            lines,
+            redacted,
+            language: file.language,
+            lfs_pointer: file.lfs_pointer,
+        });
+
+        if selected.len() >= effective.max_files {
+            break;
+        }
+    }
+
+    let omitted_count = candidates_len.saturating_sub(selected.len());
+    if omitted_count > 0 {
+        push_report_warning(
+            &mut report.warnings,
+            format!(
+                "{} archivos omitidos por presupuesto de lectura/tokens",
+                omitted_count
+            ),
+        );
+    }
+
+    let metadata = metadata_from_resolved(&resolved, effective.mode, effective.deterministic);
+    tracing::info!(
+        repo = %metadata.name,
+        mode = ?effective.mode,
+        included_files = report.included_files,
+        omitted_files = report.omitted_files,
+        redacted_files = report.redacted_files,
+        estimated_tokens = report.estimated_tokens,
+        elapsed_ms = Instant::now().elapsed().as_millis() as u64,
+        "repository analysis completed"
+    );
+
+    Ok(PreparedRepository {
+        metadata,
+        report,
+        selected,
+        effective,
+    })
+}
+
+pub fn discover_filtered_files(
+    root: &Path,
+    effective: &PackConfig,
+) -> Result<(Vec<DiscoveredFile>, Vec<String>, Vec<String>)> {
+    let changed_filter = if let Some(base) = effective.changed_since.as_deref() {
+        validate_diff_base(base)?;
+        Some(
+            changed_files_since_with_options(root, base, effective.find_renames)?
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>(),
+        )
+    } else {
+        None
+    };
+
+    let default_excludes = [
+        "target/**",
+        "node_modules/**",
+        ".git/**",
+        "**/*.min.js",
+        "**/*.map",
+        "**/vendor/**",
+    ];
+
+    let mut include_patterns = effective.include_patterns.clone();
+    for pattern in &default_excludes {
+        let lowered = pattern.to_lowercase();
+        if !include_patterns.iter().any(|p| p.to_lowercase() == lowered) {
+            include_patterns.push(pattern.to_string());
+        }
+    }
+
+    let (files, warnings, sensitive) = discover_files(root, effective)?;
+    let filtered = match changed_filter {
+        Some(changed) => files
+            .into_iter()
+            .filter(|file| changed.contains(file.relative.as_str()))
+            .collect(),
+        None => files,
+    };
+    Ok((filtered, warnings, sensitive))
+}
+
+pub fn should_skip_lockfile(relative: &str, config: &PackConfig) -> bool {
+    if config.include_lockfiles {
+        return false;
+    }
+    is_lockfile_name(relative)
+}
+
+pub fn push_report_warning(warnings: &mut Vec<String>, warning: String) {
+    const MAX_WARNINGS: usize = 256;
+    if warnings.len() < MAX_WARNINGS - 1 {
+        warnings.push(warning);
+    } else if warnings.len() == MAX_WARNINGS - 1 {
+        warnings.push("Se omitieron advertencias adicionales por el límite de reporte.".into());
+    }
+}
+
+pub fn push_omitted(report: &mut PackReport, path: impl Into<String>, reason: impl Into<String>) {
+    const MAX_OMITTED: usize = 512;
+    if report.omitted.len() >= MAX_OMITTED {
+        if !report.omitted_truncated {
+            report.omitted_truncated = true;
+            push_report_warning(
+                &mut report.warnings,
+                format!("lista de archivos omitidos truncada en {MAX_OMITTED} entradas"),
+            );
+        }
+        return;
+    }
+    report.omitted.push(crate::OmittedFile {
+        path: path.into(),
+        reason: reason.into(),
+    });
+    report.omitted_files += 1;
+}
+
+pub fn merge_overrides_with_project(
+    overrides: &PackOverrides,
+    project_config: Option<&crate::ProjectConfig>,
+) -> PackConfig {
+    let mut config = project_config
+        .map(|project| apply_project_config(PackConfig::default(), project))
+        .unwrap_or_default();
+
+    if let Some(mode) = overrides.mode {
+        config.mode = mode;
+    }
+    if let Some(format) = overrides.format {
+        config.format = format;
+    }
+    if let Some(max_tokens) = overrides.max_tokens {
+        config.max_tokens = Some(max_tokens);
+    }
+    if let Some(max_rendered_tokens) = overrides.max_rendered_tokens {
+        config.max_rendered_tokens = Some(max_rendered_tokens);
+    }
+    if let Some(fail_over_budget) = overrides.fail_over_budget {
+        config.fail_over_budget = fail_over_budget;
+    }
+    if let Some(max_file_bytes) = overrides.max_file_bytes {
+        config.max_file_bytes = max_file_bytes;
+    }
+    if let Some(max_total_bytes) = overrides.max_total_bytes {
+        config.max_total_bytes = max_total_bytes;
+    }
+    if let Some(max_files) = overrides.max_files {
+        config.max_files = max_files;
+    }
+    if let Some(include_patterns) = overrides.include_patterns.as_ref() {
+        config.include_patterns = include_patterns.clone();
+    }
+    if let Some(exclude_patterns) = overrides.exclude_patterns.as_ref() {
+        config.exclude_patterns = exclude_patterns.clone();
+    }
+    if let Some(include_ignored) = overrides.include_ignored {
+        config.include_ignored = include_ignored;
+    }
+    if let Some(redact_secrets) = overrides.redact_secrets {
+        config.redact_secrets = redact_secrets;
+    }
+    if let Some(include_tree) = overrides.include_tree {
+        config.include_tree = include_tree;
+    }
+    if let Some(model) = overrides.model.as_ref() {
+        config.model = model.clone();
+    }
+    if let Some(deterministic) = overrides.deterministic {
+        config.deterministic = deterministic;
+    }
+    if let Some(changed_since) = overrides.changed_since.as_ref() {
+        config.changed_since = Some(changed_since.clone());
+    }
+    if let Some(find_renames) = overrides.find_renames {
+        config.find_renames = find_renames;
+    }
+    if let Some(include_lockfiles) = overrides.include_lockfiles {
+        config.include_lockfiles = include_lockfiles;
+    }
+    config
+}
+
+pub fn apply_project_config(mut config: PackConfig, project: &crate::ProjectConfig) -> PackConfig {
+    config.mode = project.pack.mode;
+    config.format = project.pack.format;
+    config.max_tokens = project.pack.max_tokens;
+    config.max_rendered_tokens = project.pack.max_rendered_tokens;
+    config.fail_over_budget = project.pack.fail_over_budget;
+    config.max_file_bytes = project.pack.max_file_bytes;
+    config.max_total_bytes = project.pack.max_total_bytes;
+    config.max_files = project.pack.max_files;
+    config.include_patterns = project.pack.include_patterns.clone();
+    config.exclude_patterns = project.pack.exclude_patterns.clone();
+    config.include_ignored = project.pack.include_ignored;
+    config.redact_secrets = project.pack.redact_secrets;
+    config.include_tree = project.pack.include_tree;
+    config.model = project.pack.model.clone();
+    config.deterministic = project.pack.deterministic;
+    config.changed_since = project.pack.changed_since.clone();
+    config.find_renames = project.pack.find_renames;
+    config.include_lockfiles = project.pack.include_lockfiles;
+    config
+}
+
+#[allow(dead_code)]
+pub fn build_effective_config(
+    overrides: &PackOverrides,
+    project_config: Option<&crate::ProjectConfig>,
+) -> PackConfig {
+    let mut config = project_config
+        .map(|project| apply_project_config(PackConfig::default(), project))
+        .unwrap_or_default();
+
+    if let Some(mode) = overrides.mode {
+        config.mode = mode;
+    }
+    if let Some(format) = overrides.format {
+        config.format = format;
+    }
+    if let Some(max_tokens) = overrides.max_tokens {
+        config.max_tokens = Some(max_tokens);
+    }
+    if let Some(max_rendered_tokens) = overrides.max_rendered_tokens {
+        config.max_rendered_tokens = Some(max_rendered_tokens);
+    }
+    if let Some(fail_over_budget) = overrides.fail_over_budget {
+        config.fail_over_budget = fail_over_budget;
+    }
+    if let Some(max_file_bytes) = overrides.max_file_bytes {
+        config.max_file_bytes = max_file_bytes;
+    }
+    if let Some(max_total_bytes) = overrides.max_total_bytes {
+        config.max_total_bytes = max_total_bytes;
+    }
+    if let Some(max_files) = overrides.max_files {
+        config.max_files = max_files;
+    }
+    if let Some(include_patterns) = overrides.include_patterns.as_ref() {
+        config.include_patterns = include_patterns.clone();
+    }
+    if let Some(exclude_patterns) = overrides.exclude_patterns.as_ref() {
+        config.exclude_patterns = exclude_patterns.clone();
+    }
+    if let Some(include_ignored) = overrides.include_ignored {
+        config.include_ignored = include_ignored;
+    }
+    if let Some(redact_secrets) = overrides.redact_secrets {
+        config.redact_secrets = redact_secrets;
+    }
+    if let Some(include_tree) = overrides.include_tree {
+        config.include_tree = include_tree;
+    }
+    if let Some(model) = overrides.model.as_ref() {
+        config.model = model.clone();
+    }
+    if let Some(deterministic) = overrides.deterministic {
+        config.deterministic = deterministic;
+    }
+    if let Some(changed_since) = overrides.changed_since.as_ref() {
+        config.changed_since = Some(changed_since.clone());
+    }
+    if let Some(find_renames) = overrides.find_renames {
+        config.find_renames = find_renames;
+    }
+    if let Some(include_lockfiles) = overrides.include_lockfiles {
+        config.include_lockfiles = include_lockfiles;
+    }
+    config
+}
+
+pub fn metadata_from_resolved(
+    resolved: &crate::git::ResolvedRepository,
+    mode: PackMode,
+    deterministic: bool,
+) -> RepositoryMetadata {
+    let name = resolved
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "repository".to_owned());
+
+    let source = if !resolved.source_label.is_empty() {
+        resolved.source_label.clone()
+    } else {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let rel = diff_paths(&resolved.path, &cwd)
+            .map(|p| p.to_string_lossy().replace("\\", "/"))
+            .unwrap_or_else(|| resolved.path.to_string_lossy().into_owned());
+        format!("./{rel}")
+    };
+
+    let commit = resolved.commit.clone();
+    let branch = resolved.branch.clone();
+    let revision = resolved.revision.clone();
+
+    let analyzed_at = if deterministic {
+        String::new()
+    } else {
+        jiff::Timestamp::now().to_string()
+    };
+
+    RepositoryMetadata {
+        name,
+        source,
+        revision,
+        commit,
+        branch,
+        analyzed_at,
+        mode,
+    }
+}
+
+pub fn language_from_path(path: &Path) -> String {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "rs" => "Rust",
+        "ts" => "TypeScript",
+        "tsx" => "TSX",
+        "js" | "mjs" | "cjs" => "JavaScript",
+        "jsx" => "JSX",
+        "py" | "pyi" => "Python",
+        "go" => "Go",
+        "java" => "Java",
+        "kt" | "kts" => "Kotlin",
+        "cs" => "C#",
+        "c" | "h" => "C",
+        "cc" | "cpp" | "cxx" | "hpp" => "C++",
+        "php" => "PHP",
+        "rb" => "Ruby",
+        "swift" => "Swift",
+        "scala" | "sc" => "Scala",
+        "sh" | "bash" | "zsh" => "Bash",
+        "ps1" => "PowerShell",
+        "sql" => "SQL",
+        "md" | "markdown" => "Markdown",
+        "json" | "jsonc" => "JSON",
+        "toml" => "TOML",
+        "yaml" | "yml" => "YAML",
+        "xml" | "svg" => "XML",
+        "html" | "htm" => "HTML",
+        "css" => "CSS",
+        "scss" => "SCSS",
+        _ => "Text",
+    }
+    .to_owned()
+}
+
+fn relevance_score(file: &LoadedFile) -> i64 {
+    path_relevance(&file.discovered.relative, &file.language, file.tokens)
+}
+
+fn path_relevance(path: &str, _language: &str, tokens: usize) -> i64 {
+    const ROOT_DOCS: &[&str] = &[
+        "readme.md",
+        "readme.rst",
+        "readme.txt",
+        "readme",
+        "architecture.md",
+        "contributing.md",
+    ];
+    const MANIFESTS: &[&str] = &[
+        "cargo.toml",
+        "package.json",
+        "pyproject.toml",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "composer.json",
+        "gemfile",
+        "requirements.txt",
+    ];
+    let lower = path.to_lowercase();
+    let is_root_doc = ROOT_DOCS.iter().any(|d| lower == *d);
+    let is_manifest = MANIFESTS
+        .iter()
+        .any(|m| lower == *m || lower.ends_with(&format!("/{}", m)));
+    let is_test = lower.contains("test") || lower.contains("spec") || lower.ends_with("_test.rs");
+    let is_entry =
+        lower == "main.rs" || lower == "lib.rs" || lower == "index.js" || lower == "main.py";
+    let depth = path.matches('/').count() as i64;
+    let mut score = 0_i64;
+    if is_root_doc {
+        score += 1000;
+    }
+    if is_manifest {
+        score += 800;
+    }
+    if is_entry {
+        score += 500;
+    }
+    if is_test {
+        score -= 200;
+    }
+    score -= depth * 10;
+    if tokens > 0 {
+        score += (tokens as i64).min(50);
+    }
+    score
+}
+
+#[allow(dead_code)]
+pub fn is_lfs_pointer(text: &str) -> bool {
+    let mut lines = text.lines();
+    let Some(spec) = lines.next() else {
+        return false;
+    };
+    let spec = spec.trim_start_matches('\u{feff}');
+    let Some(oid) = lines.next() else {
+        return false;
+    };
+    matches!(
+        spec,
+        "version https://git-lfs.github.com/spec/v1" | "version https://hawser.github.com/spec/v1"
+    ) && oid.trim_start().starts_with("oid sha256:")
+}
+
+fn read_and_prepare(
+    file: &DiscoveredFile,
+    root: &Path,
+    config: &PackConfig,
+    secret_scanner: &SecretScanner,
+    token_counter: TokenCounter,
+) -> PrepareOutcome {
+    let canonical = match ensure_within_root(root, &file.absolute) {
+        Ok(path) => path,
+        Err(err) => return PrepareOutcome::Error(err),
+    };
+    if is_sensitive_path(&canonical) {
+        return PrepareOutcome::Sensitive(file.relative.clone());
+    }
+    if !config.include_lockfiles && is_lockfile_name(&file.relative) {
+        return PrepareOutcome::Omitted(
+            file.relative.clone(),
+            "lockfile excluded by default".into(),
+        );
+    }
+    let metadata = match fs::metadata(&canonical) {
+        Ok(meta) => meta,
+        Err(err) => return PrepareOutcome::Error(crate::error::io_error(&canonical, err)),
+    };
+    let observed_len = metadata.len();
+    if observed_len > config.max_file_bytes || observed_len > file.bytes {
+        return PrepareOutcome::Oversized(file.relative.clone());
+    }
+    let file_handle = match fs::File::open(&canonical) {
+        Ok(handle) => handle,
+        Err(err) => return PrepareOutcome::Error(crate::error::io_error(&canonical, err)),
+    };
+    let mut bytes = Vec::with_capacity(observed_len as usize);
+    if let Err(err) = file_handle
+        .take(observed_len.saturating_add(1))
+        .read_to_end(&mut bytes)
+    {
+        return PrepareOutcome::Error(crate::error::io_error(&canonical, err));
+    }
+    if bytes.len() as u64 > observed_len {
+        return PrepareOutcome::Oversized(file.relative.clone());
+    }
+    if is_binary(&bytes) {
+        return PrepareOutcome::Binary(file.relative.clone());
+    }
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => return PrepareOutcome::InvalidUtf8(file.relative.clone()),
+    };
+    let lfs_pointer = is_lfs_pointer(&text);
+    let (mut content, redacted) = if config.redact_secrets {
+        let (cow, changed) = secret_scanner.redact(&text);
+        if changed {
+            (cow.into_owned(), true)
+        } else {
+            (text, false)
+        }
+    } else {
+        (text, false)
+    };
+    if config.mode == PackMode::Compressed {
+        content = compress_source(&canonical, &content);
+    }
+    let tokens = token_counter.count(&content);
+    let lines = content.lines().count();
+    PrepareOutcome::Loaded(LoadedFile {
+        discovered: file.clone(),
+        content,
+        tokens,
+        lines,
+        redacted,
+        language: language_from_path(&canonical),
+        lfs_pointer,
+    })
+}
+
+pub fn is_binary(bytes: &[u8]) -> bool {
+    bytes.contains(&0)
+}
+
+fn validate_limits(config: &PackConfig) -> Result<()> {
+    if config.max_files == 0 || config.max_files > 1_000_000 {
+        return Err(Error::LimitExceeded(
+            "max_files debe estar entre 1 y 1,000,000".into(),
+        ));
+    }
+    if config.max_file_bytes == 0 || config.max_file_bytes > 100 * 1024 * 1024 {
+        return Err(Error::LimitExceeded(
+            "max_file_bytes debe estar entre 1 byte y 100 MiB".into(),
+        ));
+    }
+    if config.max_total_bytes == 0 || config.max_total_bytes > 2 * 1024 * 1024 * 1024 {
+        return Err(Error::LimitExceeded(
+            "max_total_bytes debe estar entre 1 byte y 2 GiB".into(),
+        ));
+    }
+    if config.max_tokens == Some(0) {
+        return Err(Error::LimitExceeded(
+            "max_tokens debe ser mayor que 0".into(),
+        ));
+    }
+    if config.max_rendered_tokens == Some(0) {
+        return Err(Error::LimitExceeded(
+            "max_rendered_tokens debe ser mayor que 0".into(),
+        ));
+    }
+    Ok(())
+}

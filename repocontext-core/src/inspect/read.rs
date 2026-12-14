@@ -13,7 +13,7 @@ use crate::{
     },
 };
 
-use super::{metadata_from_resolved, relativize_to_root};
+use super::{is_binary, metadata_from_resolved, relativize_to_root};
 
 pub fn read_filtered_file(
     root: &Path,
@@ -332,7 +332,7 @@ pub fn read_repo_files_batch(
     })
 }
 
-pub(super) fn read_utf8_bounded(path: &Path, max_bytes: u64) -> Option<String> {
+pub fn read_utf8_bounded(path: &Path, max_bytes: u64) -> Option<String> {
     let metadata = fs::metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() > max_bytes {
         return None;
@@ -346,10 +346,4 @@ pub(super) fn read_utf8_bounded(path: &Path, max_bytes: u64) -> Option<String> {
         return None;
     }
     String::from_utf8(bytes).ok()
-}
-
-pub(super) fn is_binary(bytes: &[u8]) -> bool {
-    // A prefix can end halfway through a multi-byte UTF-8 character. Check NULs here;
-    // the complete byte vector is validated with String::from_utf8 immediately after.
-    bytes.contains(&0)
 }

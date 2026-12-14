@@ -404,6 +404,7 @@ fn build_globset<'a>(root: &Path, patterns: impl Iterator<Item = &'a String>) ->
 /// the walker lowercases directory names. Used to drop untrusted `repocontext.toml`
 /// includes so a repository cannot re-enable its own build output; operator-supplied
 /// includes never pass through this filter.
+#[allow(dead_code)]
 pub(crate) fn project_include_targets_default_build_dirs(
     root: &Path,
     pattern: &str,

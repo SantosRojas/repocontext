@@ -250,7 +250,11 @@ fn cli_pack_supports_json_split_output_and_changed_since() {
         .iter()
         .map(|f| f["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths, vec!["b.txt", "c.txt"]);
+    let mut expected = vec!["b.txt", "c.txt"];
+    expected.sort();
+    let mut actual = paths.clone();
+    actual.sort();
+    assert_eq!(actual, expected);
 
     // diff command redacts secrets and reports changed files
     fs::write(

@@ -1,704 +1,41 @@
-use std::{collections::BTreeMap, fs, io::Read, path::Path, time::Instant};
+use std::{collections::BTreeMap, path::Path, time::Instant};
 
-use jiff::Timestamp;
+#[cfg(test)]
+use std::fs;
+
 use rayon::prelude::*;
 
 use crate::{
-    DiffResult, Error, FileAudit, FileEntry, FileList, OutlineBatchResult, OutputFormat,
-    PackConfig, PackMode, PackOverrides, PackReport, PackResult, ProjectTree, RepositoryMetadata,
-    Result, SplitMetric, SplitPackResult, SymbolOutline,
-    compress::{compress_source, extract_symbols_outline},
-    git::{
-        RepoSource, changed_files_since_with_options, collect_git_diff, resolve_source,
-        validate_diff_base,
-    },
+    DiffResult, Error, FileEntry, FileList, OutlineBatchResult, PackConfig, PackMode,
+    PackOverrides, PackResult, ProjectTree, Result, SplitMetric, SplitPackResult, SymbolOutline,
+    compress::extract_symbols_outline,
+    git::{RepoSource, collect_git_diff, resolve_source},
     security::{
         SecretScanner, ensure_within_root, ensure_within_root_canonical, is_sensitive_path,
     },
-    tokens::TokenCounter,
-    walker::{
-        DiscoveredFile, discover_files, is_lockfile_name,
-        project_include_targets_default_build_dirs,
-    },
+    walker::DiscoveredFile,
 };
 
 mod audit;
+mod prepare;
 mod read;
 mod render;
 mod search;
 
 pub use audit::{audit_repository, audit_repository_with_overrides};
-use read::{is_binary, read_utf8_bounded};
+#[allow(unused_imports)]
+pub use prepare::{
+    ConfigInput, LoadedFile, PreparedRepository, build_effective_config, discover_filtered_files,
+    is_binary, is_lfs_pointer, language_from_path, load_project_config_for_walk,
+    metadata_from_resolved, prepare_repository, push_report_warning, relativize_to_root,
+    should_skip_lockfile,
+};
 pub use read::{
     read_file_range, read_filtered_file, read_repo_file, read_repo_file_range,
-    read_repo_files_batch,
+    read_repo_files_batch, read_utf8_bounded,
 };
 use render::{build_tree, render_prepared, render_prepared_split};
 pub use search::search_repository;
-
-struct LoadedFile {
-    discovered: DiscoveredFile,
-    content: String,
-    tokens: usize,
-    lines: usize,
-    redacted: bool,
-    language: String,
-    lfs_pointer: bool,
-}
-
-enum PrepareOutcome {
-    Loaded(LoadedFile),
-    Oversized(String),
-    Sensitive(String),
-    Binary(String),
-    InvalidUtf8(String),
-    Error(Error),
-}
-
-struct PreparedRepository {
-    metadata: RepositoryMetadata,
-    report: PackReport,
-    selected: Vec<LoadedFile>,
-    effective: PackConfig,
-}
-
-pub fn pack_repository(
-    source: &str,
-    revision: Option<String>,
-    config: PackConfig,
-) -> Result<PackResult> {
-    let prepared = prepare_repository(source, revision, ConfigInput::Direct(config))?;
-    render_prepared(prepared)
-}
-
-pub fn pack_repository_with_overrides(
-    source: &str,
-    revision: Option<String>,
-    overrides: PackOverrides,
-) -> Result<PackResult> {
-    let prepared = prepare_repository(source, revision, ConfigInput::Overrides(overrides))?;
-    render_prepared(prepared)
-}
-
-/// Packs a repository into multiple self-contained chunks, each bounded by
-/// `max_tokens_per_chunk` on file boundaries.
-///
-/// A single file that exceeds `max_tokens_per_chunk` is never truncated mid-file; it is
-/// placed into its own chunk and recorded in `report.warnings`.
-pub fn pack_repository_split_with_overrides(
-    source: &str,
-    revision: Option<String>,
-    overrides: PackOverrides,
-    max_tokens_per_chunk: usize,
-) -> Result<SplitPackResult> {
-    pack_repository_split_with_metric(
-        source,
-        revision,
-        overrides,
-        max_tokens_per_chunk,
-        SplitMetric::Content,
-    )
-}
-
-/// Like [`pack_repository_split_with_overrides`], but lets the caller choose
-/// whether chunk boundaries are based on content tokens or the fully rendered
-/// chunk (including tree and markup overhead).
-pub fn pack_repository_split_with_metric(
-    source: &str,
-    revision: Option<String>,
-    overrides: PackOverrides,
-    max_tokens_per_chunk: usize,
-    split_by: SplitMetric,
-) -> Result<SplitPackResult> {
-    if max_tokens_per_chunk == 0 {
-        return Err(Error::Config(
-            "el tamaño máximo de tokens por parte debe ser mayor que cero".into(),
-        ));
-    }
-    let prepared = prepare_repository(source, revision, ConfigInput::Overrides(overrides))?;
-    render_prepared_split(prepared, max_tokens_per_chunk, split_by)
-}
-
-pub fn get_project_tree(
-    source: &str,
-    revision: Option<String>,
-    config: PackConfig,
-) -> Result<ProjectTree> {
-    get_project_tree_inner(source, revision, ConfigInput::Direct(config))
-}
-
-pub fn get_project_tree_with_overrides(
-    source: &str,
-    revision: Option<String>,
-    overrides: PackOverrides,
-) -> Result<ProjectTree> {
-    get_project_tree_inner(source, revision, ConfigInput::Overrides(overrides))
-}
-
-enum ConfigInput {
-    Direct(PackConfig),
-    Overrides(PackOverrides),
-}
-
-impl ConfigInput {
-    fn resolve(self, project_config: Option<&crate::ProjectConfig>) -> Result<PackConfig> {
-        match self {
-            Self::Direct(config) => {
-                validate_limits(&config)?;
-                let effective = project_config
-                    .map(|project| apply_project_config(config.clone(), project))
-                    .unwrap_or(config);
-                validate_limits(&effective)?;
-                Ok(effective)
-            }
-            Self::Overrides(overrides) => {
-                let effective = merge_overrides_with_project(&overrides, project_config);
-                validate_limits(&effective)?;
-                Ok(effective)
-            }
-        }
-    }
-}
-
-/// Load `repocontext.toml` and drop project include patterns that would re-enable
-/// default build/dependency directories (`target/`, `node_modules/`, ...).
-///
-/// The project file is untrusted: `include_patterns = ["**/*"]` must not defeat the
-/// walker's default exclusions. Operator-supplied includes are handled separately and
-/// keep their explicit bypass.
-fn load_project_config_for_walk(root: &Path) -> Result<Option<crate::ProjectConfig>> {
-    let Some(mut config) = crate::load_project_config(root)? else {
-        return Ok(None);
-    };
-    let mut kept = Vec::with_capacity(config.pack.include_patterns.len());
-    for pattern in std::mem::take(&mut config.pack.include_patterns) {
-        if !project_include_targets_default_build_dirs(root, &pattern)? {
-            kept.push(pattern);
-        }
-    }
-    config.pack.include_patterns = kept;
-    Ok(Some(config))
-}
-
-fn prepare_repository(
-    source: &str,
-    revision: Option<String>,
-    input: ConfigInput,
-) -> Result<PreparedRepository> {
-    let started = Instant::now();
-    let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
-    let root = &resolved.path;
-    let project_config = load_project_config_for_walk(root)?;
-    let custom_secret_patterns = project_config
-        .as_ref()
-        .map(|c| c.secrets.custom_patterns.clone())
-        .unwrap_or_default();
-    let secret_scanner = SecretScanner::new(&custom_secret_patterns)?;
-    let effective = input.resolve(project_config.as_ref())?;
-    let token_counter = TokenCounter::for_model(&effective.model);
-
-    let (discovered, walk_warnings, sensitive_files) = discover_filtered_files(root, &effective)?;
-    let mut report = PackReport {
-        model: effective.model.clone(),
-        ..PackReport::default()
-    };
-    report.warnings.extend(walk_warnings.into_iter().take(128));
-    if root.join(".gitmodules").is_file() {
-        push_report_warning(
-            &mut report,
-            "se detectó .gitmodules; los contenidos de submódulos no se expanden (se requiere clonarlos por separado)"
-                .into(),
-        );
-    }
-    for path in sensitive_files {
-        report.omitted_files += 1;
-        push_omitted(
-            &mut report,
-            path,
-            "archivo sensible (secretos/credenciales)",
-        );
-    }
-    // Rank by metadata before reserving read/byte budgets. Otherwise a relevant file
-    // that the walker visits late (or that sorts late) is dropped before its score is
-    // known. The final token allocation still re-ranks with real token counts.
-    let mut discovered = discovered;
-    discovered.sort_by(|a, b| {
-        metadata_relevance(b)
-            .cmp(&metadata_relevance(a))
-            .then_with(|| a.relative.cmp(&b.relative))
-    });
-    let mut candidates = Vec::new();
-    let mut reserved_bytes = 0_u64;
-    let mut estimated_read_tokens = 0_usize;
-    let pre_read_budget = effective
-        .max_tokens
-        .map(|tokens| tokens.saturating_mul(2).max(1));
-    for file in discovered {
-        if should_skip_lockfile(&file.relative, &effective) {
-            report.omitted_files += 1;
-            push_omitted(
-                &mut report,
-                &file.relative,
-                "lockfile omitido por defecto (active include_lockfiles para incluirlo)",
-            );
-            continue;
-        }
-        if file.bytes > effective.max_file_bytes {
-            report.oversized_files += 1;
-            report.omitted_files += 1;
-            push_omitted(
-                &mut report,
-                &file.relative,
-                format!("supera max_file_bytes={}", effective.max_file_bytes),
-            );
-            continue;
-        }
-        if reserved_bytes.saturating_add(file.bytes) > effective.max_total_bytes {
-            report.omitted_files += 1;
-            push_omitted(
-                &mut report,
-                &file.relative,
-                format!("supera max_total_bytes={}", effective.max_total_bytes),
-            );
-            push_report_warning(
-                &mut report,
-                format!(
-                    "{} omitido por el límite agregado max_total_bytes={} bytes",
-                    file.relative, effective.max_total_bytes
-                ),
-            );
-            continue;
-        }
-        if let Some(budget) = pre_read_budget
-            && estimated_read_tokens >= budget
-        {
-            report.omitted_files += 1;
-            push_omitted(
-                &mut report,
-                &file.relative,
-                "excede el tope de pre-lectura de max_tokens",
-            );
-            continue;
-        }
-        reserved_bytes = reserved_bytes.saturating_add(file.bytes);
-        estimated_read_tokens =
-            estimated_read_tokens.saturating_add(estimated_tokens_for_bytes(file.bytes));
-        candidates.push(file);
-    }
-
-    // Read, redact, optionally compress, and tokenize in parallel.
-    let outcomes: Vec<PrepareOutcome> = candidates
-        .par_iter()
-        .map(|file| read_and_prepare(file, root, &effective, &secret_scanner, token_counter))
-        .collect();
-
-    let mut loaded = Vec::with_capacity(outcomes.len());
-    for outcome in outcomes {
-        match outcome {
-            PrepareOutcome::Loaded(file) => {
-                if file.lfs_pointer {
-                    push_report_warning(
-                        &mut report,
-                        format!(
-                            "{} es un puntero LFS; el contenido real no se descargó ni se incluye en el contexto",
-                            file.discovered.relative
-                        ),
-                    );
-                }
-                loaded.push(file);
-            }
-            PrepareOutcome::Oversized(path) => {
-                report.oversized_files += 1;
-                report.omitted_files += 1;
-                push_omitted(
-                    &mut report,
-                    &path,
-                    "supera max_file_bytes o cambió de tamaño",
-                );
-            }
-            PrepareOutcome::Sensitive(path) => {
-                report.omitted_files += 1;
-                push_omitted(
-                    &mut report,
-                    &path,
-                    "archivo sensible (secretos/credenciales)",
-                );
-            }
-            PrepareOutcome::Binary(path) => {
-                report.binary_files += 1;
-                report.omitted_files += 1;
-                push_omitted(&mut report, &path, "archivo binario");
-                push_report_warning(&mut report, format!("archivo binario omitido: {path}"));
-            }
-            PrepareOutcome::InvalidUtf8(path) => {
-                report.binary_files += 1;
-                report.omitted_files += 1;
-                push_omitted(&mut report, &path, "UTF-8 inválido");
-                push_report_warning(&mut report, format!("UTF-8 inválido omitido: {path}"));
-            }
-            PrepareOutcome::Error(err) => {
-                report.omitted_files += 1;
-                push_omitted(&mut report, "(desconocido)", err.to_string());
-                push_report_warning(&mut report, err.to_string());
-            }
-        }
-    }
-    // Rank by relevance before spending the token budget, so a tight budget keeps
-    // manifests, entrypoints and source files instead of whichever paths sort first.
-    // Ties fall back to path order, keeping selection deterministic.
-    loaded.sort_by(|a, b| {
-        relevance_score(b)
-            .cmp(&relevance_score(a))
-            .then_with(|| a.discovered.relative.cmp(&b.discovered.relative))
-    });
-
-    let mut budget = effective.max_tokens.unwrap_or(usize::MAX);
-    let mut selected = Vec::with_capacity(loaded.len());
-    for file in loaded {
-        if file.tokens > budget {
-            report.omitted_files += 1;
-            push_omitted(
-                &mut report,
-                &file.discovered.relative,
-                "excede el presupuesto de tokens",
-            );
-            continue;
-        }
-        budget = budget.saturating_sub(file.tokens);
-        report.included_files += 1;
-        report.total_bytes = report.total_bytes.saturating_add(file.discovered.bytes);
-        report.estimated_tokens = report.estimated_tokens.saturating_add(file.tokens);
-        if file.redacted {
-            report.redacted_files += 1;
-        }
-        report.files.push(FileAudit {
-            path: camino::Utf8PathBuf::from(file.discovered.relative.clone()),
-            bytes: file.discovered.bytes,
-            lines: file.lines,
-            tokens: file.tokens,
-            language: file.language.clone(),
-        });
-        selected.push(file);
-    }
-    // Render and audit in path order for readable, reproducible output; only the
-    // budget allocation depends on relevance.
-    selected.sort_by(|a, b| a.discovered.relative.cmp(&b.discovered.relative));
-    report
-        .files
-        .sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
-
-    let metadata = metadata_from_resolved(&resolved, effective.mode, effective.deterministic);
-    tracing::info!(
-        repo = %metadata.name,
-        mode = ?effective.mode,
-        included_files = report.included_files,
-        omitted_files = report.omitted_files,
-        redacted_files = report.redacted_files,
-        estimated_tokens = report.estimated_tokens,
-        elapsed_ms = started.elapsed().as_millis() as u64,
-        "repository analysis completed"
-    );
-
-    Ok(PreparedRepository {
-        metadata,
-        report,
-        selected,
-        effective,
-    })
-}
-
-fn discover_filtered_files(
-    root: &Path,
-    effective: &PackConfig,
-) -> Result<(Vec<DiscoveredFile>, Vec<String>, Vec<String>)> {
-    let changed_filter = if let Some(base) = effective.changed_since.as_deref() {
-        validate_diff_base(base)?;
-        Some(
-            changed_files_since_with_options(root, base, effective.find_renames)?
-                .into_iter()
-                .collect::<std::collections::BTreeSet<String>>(),
-        )
-    } else {
-        None
-    };
-    let (discovered, walk_warnings, sensitive_files) = discover_files(root, effective)?;
-    let filtered = match changed_filter {
-        Some(changed) => discovered
-            .into_iter()
-            .filter(|file| changed.contains(file.relative.as_str()))
-            .collect(),
-        None => discovered,
-    };
-    Ok((filtered, walk_warnings, sensitive_files))
-}
-
-fn should_skip_lockfile(relative: &str, config: &PackConfig) -> bool {
-    if config.include_lockfiles || !is_lockfile_name(relative) {
-        return false;
-    }
-    let name = relative
-        .rsplit('/')
-        .next()
-        .unwrap_or(relative)
-        .to_ascii_lowercase();
-    !config.include_patterns.iter().any(|pattern| {
-        let lower = pattern.to_ascii_lowercase();
-        lower.contains(&name) || lower.ends_with(".lock")
-    })
-}
-
-fn get_project_tree_inner(
-    source: &str,
-    revision: Option<String>,
-    input: ConfigInput,
-) -> Result<ProjectTree> {
-    let started = Instant::now();
-    let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
-    let project_config = load_project_config_for_walk(&resolved.path)?;
-    let effective = input.resolve(project_config.as_ref())?;
-    let (files, warnings, _sensitive) = discover_filtered_files(&resolved.path, &effective)?;
-    let total_bytes = files
-        .iter()
-        .fold(0_u64, |total, file| total.saturating_add(file.bytes));
-    let mut languages = BTreeMap::<String, usize>::new();
-    for file in &files {
-        *languages
-            .entry(language_from_path(&file.absolute))
-            .or_default() += 1;
-    }
-    let paths = files
-        .iter()
-        .map(|f| f.relative.as_str())
-        .collect::<Vec<_>>();
-    let tree = build_tree(&paths);
-    let repository = metadata_from_resolved(&resolved, PackMode::Full, effective.deterministic);
-    tracing::info!(
-        repo = %repository.name,
-        file_count = files.len(),
-        total_bytes,
-        elapsed_ms = started.elapsed().as_millis() as u64,
-        "project tree generated"
-    );
-    Ok(ProjectTree {
-        repository,
-        tree,
-        file_count: files.len(),
-        total_bytes,
-        languages: languages.into_iter().collect(),
-        warnings,
-    })
-}
-
-fn push_report_warning(report: &mut PackReport, warning: String) {
-    const MAX_WARNINGS: usize = 256;
-    if report.warnings.len() < MAX_WARNINGS - 1 {
-        report.warnings.push(warning);
-    } else if report.warnings.len() == MAX_WARNINGS - 1 {
-        report
-            .warnings
-            .push("Se omitieron advertencias adicionales por el límite de reporte.".into());
-    }
-}
-
-fn push_omitted(report: &mut PackReport, path: impl Into<String>, reason: impl Into<String>) {
-    const MAX_OMITTED: usize = 512;
-    if report.omitted.len() >= MAX_OMITTED {
-        if !report.omitted_truncated {
-            report.omitted_truncated = true;
-            push_report_warning(
-                report,
-                format!("lista de archivos omitidos truncada en {MAX_OMITTED} entradas"),
-            );
-        }
-        return;
-    }
-    report.omitted.push(crate::OmittedFile {
-        path: path.into(),
-        reason: reason.into(),
-    });
-}
-
-fn merge_overrides_with_project(
-    overrides: &PackOverrides,
-    project_config: Option<&crate::ProjectConfig>,
-) -> PackConfig {
-    let defaults = PackConfig::default();
-    let Some(project) = project_config else {
-        return PackConfig {
-            mode: overrides.mode.unwrap_or(defaults.mode),
-            format: overrides.format.unwrap_or(defaults.format),
-            max_tokens: overrides.max_tokens,
-            max_rendered_tokens: overrides.max_rendered_tokens,
-            fail_over_budget: overrides
-                .fail_over_budget
-                .unwrap_or(defaults.fail_over_budget),
-            max_file_bytes: overrides.max_file_bytes.unwrap_or(defaults.max_file_bytes),
-            max_total_bytes: overrides
-                .max_total_bytes
-                .unwrap_or(defaults.max_total_bytes),
-            max_files: overrides.max_files.unwrap_or(defaults.max_files),
-            include_patterns: overrides.include_patterns.clone().unwrap_or_default(),
-            exclude_patterns: overrides.exclude_patterns.clone().unwrap_or_default(),
-            include_ignored: overrides
-                .include_ignored
-                .unwrap_or(defaults.include_ignored),
-            redact_secrets: overrides.redact_secrets.unwrap_or(defaults.redact_secrets),
-            include_tree: overrides.include_tree.unwrap_or(defaults.include_tree),
-            model: overrides.model.clone().unwrap_or(defaults.model),
-            deterministic: overrides.deterministic.unwrap_or(defaults.deterministic),
-            changed_since: overrides.changed_since.clone(),
-            find_renames: overrides.find_renames.unwrap_or(defaults.find_renames),
-            include_lockfiles: overrides
-                .include_lockfiles
-                .unwrap_or(defaults.include_lockfiles),
-        };
-    };
-
-    // Build effective config from operator overrides, project config, and defaults.
-    // Security controls (include_ignored, redact_secrets) are never delegated to project config.
-    build_effective_config(
-        overrides.mode,
-        overrides.format,
-        overrides.max_tokens,
-        overrides.max_rendered_tokens,
-        overrides.fail_over_budget,
-        overrides.max_file_bytes,
-        overrides.max_total_bytes,
-        overrides.max_files,
-        overrides.include_patterns.clone().filter(|v| !v.is_empty()),
-        overrides.exclude_patterns.clone().filter(|v| !v.is_empty()),
-        overrides.include_ignored,
-        overrides.redact_secrets,
-        overrides.include_tree,
-        overrides.model.clone(),
-        overrides.deterministic,
-        overrides.changed_since.clone(),
-        overrides.find_renames,
-        overrides.include_lockfiles,
-        &project.pack,
-        &defaults,
-    )
-}
-
-/// Apply project config as defaults to an operator-provided PackConfig.
-fn apply_project_config(
-    mut effective: PackConfig,
-    project_config: &crate::ProjectConfig,
-) -> PackConfig {
-    let defaults = PackConfig::default();
-    let project = &project_config.pack;
-
-    // Fill empty/unset fields from project config, with caps at built-in defaults.
-    if effective.include_patterns.is_empty() {
-        effective.include_patterns = project.include_patterns.clone();
-    }
-    if effective.exclude_patterns.is_empty() {
-        effective.exclude_patterns = project.exclude_patterns.clone();
-    }
-    if effective.max_tokens.is_none() {
-        effective.max_tokens = project.max_tokens;
-    }
-    if effective.max_rendered_tokens.is_none() {
-        effective.max_rendered_tokens = project.max_rendered_tokens;
-    }
-    if effective.max_file_bytes == defaults.max_file_bytes {
-        effective.max_file_bytes = project.max_file_bytes.min(defaults.max_file_bytes);
-    }
-    if effective.max_total_bytes == defaults.max_total_bytes {
-        effective.max_total_bytes = project.max_total_bytes.min(defaults.max_total_bytes);
-    }
-    if effective.max_files == defaults.max_files {
-        effective.max_files = project.max_files.min(defaults.max_files);
-    }
-    if effective.mode == PackMode::Full {
-        effective.mode = project.mode;
-    }
-    if effective.format == crate::OutputFormat::Xml {
-        effective.format = project.format;
-    }
-    if effective.model == defaults.model {
-        effective.model = project.model.clone();
-    }
-    if !effective.include_lockfiles {
-        effective.include_lockfiles = project.include_lockfiles;
-    }
-    // Security controls: project config can only restrict, not expand.
-    effective.include_tree = effective.include_tree && project.include_tree;
-    // include_ignored and redact_secrets are never delegated to project config.
-    effective
-}
-
-/// Core config merging logic shared by merge_overrides_with_project and apply_project_config.
-/// All resource limits are capped at built-in safe defaults. Security controls are never
-/// delegated to project config.
-#[allow(clippy::too_many_arguments)]
-fn build_effective_config(
-    op_mode: Option<PackMode>,
-    op_format: Option<OutputFormat>,
-    op_max_tokens: Option<usize>,
-    op_max_rendered_tokens: Option<usize>,
-    op_fail_over_budget: Option<bool>,
-    op_max_file_bytes: Option<u64>,
-    op_max_total_bytes: Option<u64>,
-    op_max_files: Option<usize>,
-    op_include_patterns: Option<Vec<String>>,
-    op_exclude_patterns: Option<Vec<String>>,
-    op_include_ignored: Option<bool>,
-    op_redact_secrets: Option<bool>,
-    op_include_tree: Option<bool>,
-    op_model: Option<String>,
-    op_deterministic: Option<bool>,
-    op_changed_since: Option<String>,
-    op_find_renames: Option<bool>,
-    op_include_lockfiles: Option<bool>,
-    project: &PackConfig,
-    defaults: &PackConfig,
-) -> PackConfig {
-    // Operator values win; project config provides defaults; capped at built-in defaults.
-    let mode = op_mode.unwrap_or(project.mode);
-    let format = op_format.unwrap_or(project.format);
-    let max_tokens = op_max_tokens.or(project.max_tokens);
-    let max_rendered_tokens = op_max_rendered_tokens.or(project.max_rendered_tokens);
-    let fail_over_budget = op_fail_over_budget.unwrap_or(defaults.fail_over_budget);
-    let max_file_bytes =
-        op_max_file_bytes.unwrap_or_else(|| project.max_file_bytes.min(defaults.max_file_bytes));
-    let max_total_bytes =
-        op_max_total_bytes.unwrap_or_else(|| project.max_total_bytes.min(defaults.max_total_bytes));
-    let max_files = op_max_files.unwrap_or_else(|| project.max_files.min(defaults.max_files));
-    let include_patterns = op_include_patterns.unwrap_or_else(|| project.include_patterns.clone());
-    let exclude_patterns = op_exclude_patterns.unwrap_or_else(|| project.exclude_patterns.clone());
-    // Security controls: operator wins, then defaults; project config never sets these.
-    let include_ignored = op_include_ignored.unwrap_or(defaults.include_ignored);
-    let redact_secrets = op_redact_secrets.unwrap_or(defaults.redact_secrets);
-    let include_tree = op_include_tree.unwrap_or(project.include_tree);
-    let model = op_model.unwrap_or_else(|| project.model.clone());
-    // Determinism and diffing are operator/CLI concerns.
-    let deterministic = op_deterministic.unwrap_or(defaults.deterministic);
-    let changed_since = op_changed_since;
-    let find_renames = op_find_renames.unwrap_or(defaults.find_renames);
-    let include_lockfiles = op_include_lockfiles.unwrap_or(project.include_lockfiles);
-
-    PackConfig {
-        mode,
-        format,
-        max_tokens,
-        max_rendered_tokens,
-        fail_over_budget,
-        max_file_bytes,
-        max_total_bytes,
-        max_files,
-        include_patterns,
-        exclude_patterns,
-        include_ignored,
-        redact_secrets,
-        include_tree,
-        model,
-        deterministic,
-        changed_since,
-        find_renames,
-        include_lockfiles,
-    }
-}
 
 /// Lists discovered repository files without loading their content.
 pub fn list_repository_files(
@@ -741,23 +78,63 @@ pub fn list_repository_files(
     })
 }
 
-/// Converts a canonicalized file path inside `root` into a clean POSIX-style relative path.
-pub fn relativize_to_root(root: &Path, canonical: &Path) -> String {
-    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    canonical
-        .strip_prefix(&canonical_root)
-        .map(|path| path.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|_| {
-            canonical
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| ".".to_owned())
-        })
+/// Packs a repository into a single context document (XML, Markdown, text, or JSON).
+pub fn pack_repository(
+    source: &str,
+    revision: Option<String>,
+    config: PackConfig,
+) -> Result<PackResult> {
+    let prepared = prepare_repository(source, revision, ConfigInput::Direct(config))?;
+    render_prepared(prepared)
 }
 
-/// Reads a bounded, redacted line range from a single file under `root`.
-/// Uses streaming to read only up to `end_line` with a byte cap, avoiding loading
-/// the entire file when only a small range is requested.
+/// Packs a repository into a single context document using operator overrides.
+pub fn pack_repository_with_overrides(
+    source: &str,
+    revision: Option<String>,
+    overrides: PackOverrides,
+) -> Result<PackResult> {
+    let prepared = prepare_repository(source, revision, ConfigInput::Overrides(overrides))?;
+    render_prepared(prepared)
+}
+
+/// Packs a repository into multiple self-contained chunks, each bounded by
+/// `max_tokens_per_chunk` on file boundaries.
+///
+/// A single file that exceeds `max_tokens_per_chunk` is never truncated mid-file; it is
+/// placed into its own chunk and recorded in `report.warnings`.
+pub fn pack_repository_split_with_overrides(
+    source: &str,
+    revision: Option<String>,
+    overrides: PackOverrides,
+    max_tokens_per_chunk: usize,
+) -> Result<SplitPackResult> {
+    pack_repository_split_with_metric(
+        source,
+        revision,
+        overrides,
+        max_tokens_per_chunk,
+        SplitMetric::Content,
+    )
+}
+
+/// Packs a repository into multiple self-contained chunks with a custom split metric.
+pub fn pack_repository_split_with_metric(
+    source: &str,
+    revision: Option<String>,
+    overrides: PackOverrides,
+    max_tokens_per_chunk: usize,
+    split_by: SplitMetric,
+) -> Result<SplitPackResult> {
+    if max_tokens_per_chunk == 0 {
+        return Err(Error::Config(
+            "max_tokens_per_chunk must be greater than zero".into(),
+        ));
+    }
+    let prepared = prepare_repository(source, revision, ConfigInput::Overrides(overrides))?;
+    render_prepared_split(prepared, max_tokens_per_chunk, split_by)
+}
+
 /// Extracts symbols from a single file in a local or remote Git repository with relative path output.
 pub fn outline_repo_file(
     source: &str,
@@ -834,6 +211,66 @@ pub fn outline_repository(
     })
 }
 
+/// Gets a project tree without loading file contents, for a local or remote repository.
+pub fn get_project_tree(
+    source: &str,
+    revision: Option<String>,
+    config: PackConfig,
+) -> Result<ProjectTree> {
+    get_project_tree_inner(source, revision, ConfigInput::Direct(config))
+}
+
+/// Gets a project tree without loading file contents, for a local or remote repository with overrides.
+pub fn get_project_tree_with_overrides(
+    source: &str,
+    revision: Option<String>,
+    overrides: PackOverrides,
+) -> Result<ProjectTree> {
+    get_project_tree_inner(source, revision, ConfigInput::Overrides(overrides))
+}
+
+fn get_project_tree_inner(
+    source: &str,
+    revision: Option<String>,
+    input: ConfigInput,
+) -> Result<ProjectTree> {
+    let started = Instant::now();
+    let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
+    let project_config = load_project_config_for_walk(&resolved.path)?;
+    let effective = input.resolve(project_config.as_ref())?;
+    let (files, warnings, _sensitive) = discover_filtered_files(&resolved.path, &effective)?;
+    let total_bytes = files
+        .iter()
+        .fold(0_u64, |total, file| total.saturating_add(file.bytes));
+    let mut languages = BTreeMap::<String, usize>::new();
+    for file in &files {
+        *languages
+            .entry(language_from_path(&file.absolute))
+            .or_default() += 1;
+    }
+    let paths = files
+        .iter()
+        .map(|f| f.relative.as_str())
+        .collect::<Vec<_>>();
+    let tree = build_tree(&paths);
+    let repository = metadata_from_resolved(&resolved, PackMode::Full, effective.deterministic);
+    tracing::info!(
+        repo = %repository.name,
+        file_count = files.len(),
+        total_bytes,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "project tree generated"
+    );
+    Ok(ProjectTree {
+        repository,
+        tree,
+        file_count: files.len(),
+        total_bytes,
+        languages: languages.into_iter().collect(),
+        warnings,
+    })
+}
+
 /// Computes a redacted, bounded unified Git diff for a local or remote repository.
 pub fn diff_repository(
     source: &str,
@@ -866,311 +303,6 @@ pub fn diff_repository(
 /// Reads a file only if it stays within `max_bytes`, is not binary and is valid UTF-8.
 pub fn outline_file(path: &Path, source: &str) -> SymbolOutline {
     extract_symbols_outline(path, source)
-}
-
-fn read_and_prepare(
-    file: &DiscoveredFile,
-    root: &Path,
-    config: &PackConfig,
-    secret_scanner: &SecretScanner,
-    token_counter: TokenCounter,
-) -> PrepareOutcome {
-    let canonical = match ensure_within_root(root, &file.absolute) {
-        Ok(path) => path,
-        Err(err) => return PrepareOutcome::Error(err),
-    };
-    if is_sensitive_path(&canonical) {
-        return PrepareOutcome::Sensitive(file.relative.clone());
-    }
-    let metadata = match fs::metadata(&canonical) {
-        Ok(meta) => meta,
-        Err(err) => return PrepareOutcome::Error(crate::error::io_error(&canonical, err)),
-    };
-    let observed_len = metadata.len();
-    if observed_len > config.max_file_bytes || observed_len > file.bytes {
-        return PrepareOutcome::Oversized(file.relative.clone());
-    }
-    let file_handle = match fs::File::open(&canonical) {
-        Ok(handle) => handle,
-        Err(err) => return PrepareOutcome::Error(crate::error::io_error(&canonical, err)),
-    };
-    let mut bytes = Vec::with_capacity(observed_len as usize);
-    if let Err(err) = file_handle
-        .take(observed_len.saturating_add(1))
-        .read_to_end(&mut bytes)
-    {
-        return PrepareOutcome::Error(crate::error::io_error(&canonical, err));
-    }
-    if bytes.len() as u64 > observed_len {
-        return PrepareOutcome::Oversized(file.relative.clone());
-    }
-    if is_binary(&bytes) {
-        return PrepareOutcome::Binary(file.relative.clone());
-    }
-    let text = match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(_) => return PrepareOutcome::InvalidUtf8(file.relative.clone()),
-    };
-    let lfs_pointer = is_lfs_pointer(&text);
-    let (mut content, redacted) = if config.redact_secrets {
-        let (cow, changed) = secret_scanner.redact(&text);
-        if changed {
-            (cow.into_owned(), true)
-        } else {
-            (text, false)
-        }
-    } else {
-        (text, false)
-    };
-    if config.mode == PackMode::Compressed {
-        content = compress_source(&canonical, &content);
-    }
-    let tokens = token_counter.count(&content);
-    let lines = content.lines().count();
-    PrepareOutcome::Loaded(LoadedFile {
-        discovered: file.clone(),
-        content,
-        tokens,
-        lines,
-        redacted,
-        language: language_from_path(&canonical),
-        lfs_pointer,
-    })
-}
-
-/// A Git LFS working-tree placeholder (`.gitattributes` filter output), not the real file.
-/// Keeping it in the context is cheap and honest, but the report must say it was not fetched.
-fn is_lfs_pointer(text: &str) -> bool {
-    let mut lines = text.lines();
-    let Some(spec) = lines.next() else {
-        return false;
-    };
-    let spec = spec.trim_start_matches('\u{feff}');
-    let Some(oid) = lines.next() else {
-        return false;
-    };
-    matches!(
-        spec,
-        "version https://git-lfs.github.com/spec/v1" | "version https://hawser.github.com/spec/v1"
-    ) && oid.trim_start().starts_with("oid sha256:")
-}
-
-fn validate_limits(config: &PackConfig) -> Result<()> {
-    if config.max_files == 0 || config.max_files > 1_000_000 {
-        return Err(Error::LimitExceeded(
-            "max_files debe estar entre 1 y 1,000,000".into(),
-        ));
-    }
-    if config.max_file_bytes == 0 || config.max_file_bytes > 100 * 1024 * 1024 {
-        return Err(Error::LimitExceeded(
-            "max_file_bytes debe estar entre 1 byte y 100 MiB".into(),
-        ));
-    }
-    if config.max_total_bytes == 0 || config.max_total_bytes > 2 * 1024 * 1024 * 1024 {
-        return Err(Error::LimitExceeded(
-            "max_total_bytes debe estar entre 1 byte y 2 GiB".into(),
-        ));
-    }
-    if config.max_tokens == Some(0) {
-        return Err(Error::LimitExceeded(
-            "max_tokens debe ser mayor que cero".into(),
-        ));
-    }
-    if config.max_rendered_tokens == Some(0) {
-        return Err(Error::LimitExceeded(
-            "max_rendered_tokens debe ser mayor que cero".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn metadata_from_resolved(
-    resolved: &crate::ResolvedRepository,
-    mode: PackMode,
-    deterministic: bool,
-) -> RepositoryMetadata {
-    RepositoryMetadata {
-        name: resolved.name.clone(),
-        source: resolved.source_label.clone(),
-        revision: resolved.revision.clone(),
-        commit: resolved.commit.clone(),
-        branch: resolved.branch.clone(),
-        analyzed_at: if deterministic {
-            String::new()
-        } else {
-            Timestamp::now().to_string()
-        },
-        mode,
-    }
-}
-
-/// Heuristic priority used to allocate a limited token budget.
-///
-/// This is intentionally deterministic and cheap: manifests and READMEs at the root,
-/// language entrypoints and source files dominate; tests, vendored code, lock files and
-/// generated/minified artifacts are deprioritized.
-fn estimated_tokens_for_bytes(bytes: u64) -> usize {
-    // Conservative pre-read estimate: most source text is 3-4 bytes per token. The
-    // 2x max_tokens budget keeps this from becoming a hard limit on the real count.
-    (bytes as usize).div_ceil(4)
-}
-
-fn metadata_relevance(file: &DiscoveredFile) -> i64 {
-    path_relevance(&file.relative, &language_from_path(&file.absolute), 0)
-}
-
-fn relevance_score(file: &LoadedFile) -> i64 {
-    path_relevance(&file.discovered.relative, &file.language, file.tokens)
-}
-
-fn path_relevance(path: &str, language: &str, tokens: usize) -> i64 {
-    const ROOT_DOCS: &[&str] = &[
-        "readme.md",
-        "readme.rst",
-        "readme.txt",
-        "readme",
-        "architecture.md",
-        "contributing.md",
-    ];
-    const MANIFESTS: &[&str] = &[
-        "cargo.toml",
-        "package.json",
-        "pyproject.toml",
-        "go.mod",
-        "pom.xml",
-        "build.gradle",
-        "build.gradle.kts",
-        "settings.gradle",
-        "composer.json",
-        "gemfile",
-        "requirements.txt",
-        "setup.py",
-        "setup.cfg",
-        "makefile",
-        "dockerfile",
-        "docker-compose.yml",
-        "compose.yml",
-    ];
-    const ENTRYPOINTS: &[&str] = &[
-        "main.rs",
-        "lib.rs",
-        "mod.rs",
-        "main.py",
-        "__main__.py",
-        "app.py",
-        "manage.py",
-        "index.js",
-        "index.ts",
-        "index.tsx",
-        "main.go",
-        "main.java",
-        "program.cs",
-        "main.c",
-        "main.cpp",
-        "main.kt",
-        "main.swift",
-    ];
-
-    let lower = path.to_ascii_lowercase();
-    let name = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    let depth = lower.matches('/').count() as i64;
-    let mut score = 0_i64;
-
-    if !lower.contains('/') {
-        if ROOT_DOCS.contains(&name) {
-            score += 450;
-        } else if MANIFESTS.contains(&name) {
-            score += 400;
-        }
-    }
-    if ENTRYPOINTS.contains(&name) {
-        score += 300;
-    }
-    score += match language {
-        "Rust" | "Python" | "JavaScript" | "TypeScript" | "Go" | "Java" | "Kotlin" | "C#" | "C"
-        | "C++" | "PHP" | "Ruby" | "Swift" => 120,
-        "Markdown" => 70,
-        "TOML" | "YAML" | "JSON" | "XML" | "Shell" | "PowerShell" | "SQL" => 30,
-        _ => 0,
-    };
-    score -= depth * 12;
-    if lower.split('/').any(|segment| {
-        matches!(
-            segment,
-            "test"
-                | "tests"
-                | "spec"
-                | "specs"
-                | "fixtures"
-                | "examples"
-                | "vendor"
-                | "third_party"
-                | "third-party"
-                | "generated"
-                | "migrations"
-                | "assets"
-        )
-    }) {
-        score -= 90;
-    }
-    if matches!(
-        name,
-        "cargo.lock"
-            | "package-lock.json"
-            | "yarn.lock"
-            | "pnpm-lock.yaml"
-            | "poetry.lock"
-            | "composer.lock"
-            | "gemfile.lock"
-    ) {
-        score -= 300;
-    }
-    if name.ends_with(".min.js")
-        || name.ends_with(".min.css")
-        || name.ends_with(".map")
-        || name.ends_with(".snap")
-    {
-        score -= 250;
-    }
-    // Gently prefer token-efficient files when every other signal ties.
-    score -= (tokens / 2000) as i64;
-    score
-}
-
-fn language_from_path(path: &Path) -> String {
-    match path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "rs" => "Rust",
-        "ts" | "tsx" => "TypeScript",
-        "js" | "jsx" | "mjs" | "cjs" => "JavaScript",
-        "py" | "pyi" => "Python",
-        "go" => "Go",
-        "java" => "Java",
-        "kt" | "kts" => "Kotlin",
-        "cs" => "C#",
-        "c" | "h" => "C",
-        "cc" | "cpp" | "cxx" | "hpp" => "C++",
-        "php" => "PHP",
-        "rb" => "Ruby",
-        "swift" => "Swift",
-        "sql" => "SQL",
-        "md" | "markdown" => "Markdown",
-        "json" | "jsonc" => "JSON",
-        "toml" => "TOML",
-        "yaml" | "yml" => "YAML",
-        "sh" | "bash" | "zsh" => "Shell",
-        "ps1" => "PowerShell",
-        "html" | "htm" => "HTML",
-        "css" | "scss" => "CSS",
-        "xml" => "XML",
-        _ => "Text",
-    }
-    .to_owned()
 }
 
 #[cfg(test)]

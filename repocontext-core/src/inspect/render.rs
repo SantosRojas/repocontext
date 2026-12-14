@@ -50,13 +50,13 @@ pub(super) fn render_prepared(mut prepared: PreparedRepository) -> Result<PackRe
             if prepared.effective.fail_over_budget {
                 return Err(Error::LimitExceeded(message));
             }
-            push_report_warning(&mut prepared.report, message);
+            push_report_warning(&mut prepared.report.warnings, message);
         }
     } else if let Some(limit) = prepared.effective.max_tokens
         && rendered_tokens > limit
     {
         push_report_warning(
-            &mut prepared.report,
+            &mut prepared.report.warnings,
             format!(
                 "el documento renderizado ({rendered_tokens} tokens incluyendo árbol/marcado) supera max_tokens={limit} (contenido={content_tokens} tokens)"
             ),
@@ -80,7 +80,7 @@ pub(super) fn render_prepared_split(
     for file in &prepared.selected {
         if file.tokens > max_tokens_per_chunk {
             push_report_warning(
-                &mut prepared.report,
+                &mut prepared.report.warnings,
                 format!(
                     "{} ({} tokens de contenido) supera el presupuesto de {} tokens por parte; se colocó en su propia parte",
                     file.discovered.relative, file.tokens, max_tokens_per_chunk
@@ -117,7 +117,7 @@ pub(super) fn render_prepared_split(
         let chunk = render_chunk_group(&prepared, &group);
         if chunk.rendered_tokens > max_tokens_per_chunk {
             push_report_warning(
-                &mut prepared.report,
+                &mut prepared.report.warnings,
                 format!(
                     "la parte {}/{} renderiza {} tokens (incluyendo árbol/marcado), por encima del presupuesto de {} tokens",
                     idx + 1,

@@ -13,7 +13,7 @@ use crate::{
 
 use super::{
     ConfigInput, discover_filtered_files, load_project_config_for_walk, metadata_from_resolved,
-    read::read_utf8_bounded, should_skip_lockfile,
+    read_utf8_bounded, should_skip_lockfile,
 };
 
 /// Searches repository text and returns redacted matching lines.
