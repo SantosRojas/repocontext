@@ -744,7 +744,7 @@ fn path_relevance(path: &str, _language: &str, tokens: usize) -> i64 {
             | "groovy"
             | "gradle"
             | "ktm"
-                        | "vim"
+            | "vim"
             | "vimrc"
             | "toml"
             | "yaml"
