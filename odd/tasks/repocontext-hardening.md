@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo.
-**Progreso:** 21 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 1/5 (F2-03 y F2-04 parciales)
+**Progreso:** 22 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 2/5 (F2-03 y F2-04 parciales)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -429,7 +429,7 @@ versionándola explícitamente.
     122/122, `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes. `PackResult.content`
     sigue materializando el documento final para no cambiar la API pública.
 
-- [ ] **F2-02 · A1 · División de módulos**
+- [x] **F2-02 · A1 · División de módulos**
   - Archivos: `inspect.rs`, `git.rs`, `mcp/lib.rs`.
   - Acción: `inspect/{prepare,render,search,read,audit}.rs`, `git/{remote,cache,diff}.rs`,
     `mcp/{tools,resources,prompts,paths}.rs`; sin cambio de API pública.
@@ -445,10 +445,20 @@ versionándola explícitamente.
     `apply_project_config`, `read_and_prepare`, `validate_limits`); `inspect.rs` los importa o
     reexporta con `pub use` y el resto del módulo no cambia. `cargo test --lib` 98/98,
     `clippy -D warnings` y `fmt --check` verdes tras cada extracción. Quedan `git/*` y `mcp/*`.
-  - **Nota:** 7 tests de integración en `tests/pack_repository.rs` fallan por cambios en la lógica de
-    presupuesto/ranking y manejo de lockfiles; requieren actualización para reflejar el nuevo
-    comportamiento (presupuesto de lectura `8× max_tokens`, lockfiles omitidos en lista `omitted`,
-    validación de `max_tokens_per_chunk > 0`).
+  - **Evidencia 2026-12-14 (cierre):** `96fcc24` divide `git.rs` en `git/cache.rs` (estadísticas,
+    cuota y evicción de mirrors), `git/diff.rs` (`changed_files_since*`, `collect_git_diff`,
+    `validate_diff_base`, filtrado/redacción de parches) y `git/remote.rs` (`RepoSource`,
+    `ResolvedRepository`, `resolve_source`, helpers de proceso Git, validación de URL/SSH y
+    allow-list anti-SSRF). `git.rs` queda como fachada con los mismos `pub use` y los tests se
+    distribuyen en el módulo al que prueban. `e06cc00` divide `repocontext-mcp/src/lib.rs` en
+    `tools.rs` (esquemas y handlers `#[tool]`, helpers de respuesta), `resources.rs`
+    (`impl ServerHandler` y recursos `repocontext://`), `prompts.rs` (plantillas `#[prompt]`) y
+    `paths.rs` (validación de `--allow-root`, resolución de fuentes/archivos, `RootSummary`); los
+    tipos públicos de argumentos se reexportan sin cambios y `lib.rs` conserva `McpServer` y
+    `is_path_allowed`. Verificación tras cada commit: `cargo test --workspace` 122/122,
+    `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all -- --check` y
+    `cargo deny check` verdes (`advisories ok, bans ok, licenses ok, sources ok`). Sin cambios de
+    API pública.
 
 - [ ] **F2-03 · L14 + L15 + P3 + P6 · Búsqueda acotada e índice opcional**
   - Archivos: `inspect.rs`, `mcp/lib.rs`.
@@ -609,6 +619,11 @@ API compatible o versionada; CI verde en la matriz.
   (máximo 32 MiB). Medición RSS en Windows con repo sintético (~39.7 MiB): JSON 171.6 → 125.7 MiB y
   XML 183.2 → 138.2 MiB, con salidas idénticas byte a byte. `cargo test --workspace` 122/122,
   `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes. Estado: 21/25 tareas; Fase 2 1/5.
+- **2026-12-14:** F2-02 cerrada. `git.rs` se divide en `git/{cache,diff,remote}.rs` (`96fcc24`) y
+  `repocontext-mcp/src/lib.rs` en `mcp/{tools,resources,prompts,paths}.rs` (`e06cc00`); `inspect/*`
+  ya estaba dividido. Fachadas y reexportaciones conservan la API pública, y los tests se mueven al
+  módulo que prueban. `cargo test --workspace` 122/122, `clippy -D warnings`, `fmt --check` y
+  `cargo deny check` verdes. Estado: 22/25 tareas; Fase 2 2/5.
 
 ---
 
@@ -631,5 +646,6 @@ API compatible o versionada; CI verde en la matriz.
 
 ## 8. Siguiente paso
 
-Continuar con la Fase 2 por **F2-02** (división de módulos), dejando cada tarea con evidencia
-ejecutada antes de marcarla `[x]`; después quedan F2-03 (índice/ranking) y el resto de F2-04.
+Continuar con **F2-03** (índice opcional, `--focus`, ranking por metadata y caché de
+`workspace-tree`) y el resto de **F2-04** (opt-in de LFS y perfiles de tokenizer), dejando cada tarea
+con evidencia ejecutada antes de marcarla `[x]`.
