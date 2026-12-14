@@ -5,9 +5,11 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
+use repocontext_core::PackConfig;
 use rmcp::{
     ServiceExt,
     handler::server::router::{prompt::PromptRouter, tool::ToolRouter},
@@ -24,11 +26,20 @@ pub use tools::{
     OutlineArgs, OutputFormatArg, PackArgs, PackModeArg, SearchArgs, SearchModeArg, TreeArgs,
 };
 
+/// Cached workspace tree with timestamp for TTL-based invalidation.
+struct CachedWorkspaceTree {
+    trees: Vec<repocontext_core::ProjectTree>,
+    cached_at: Instant,
+}
+
+const WORKSPACE_TREE_CACHE_TTL: Duration = Duration::from_secs(60); // 1 minute TTL
+
 pub struct McpServer {
     allowed_roots: Arc<Vec<PathBuf>>,
     max_pack_tokens: usize,
     tool_router: ToolRouter<Self>,
     prompt_router: PromptRouter<Self>,
+    workspace_tree_cache: Arc<Mutex<Option<CachedWorkspaceTree>>>,
 }
 
 impl McpServer {
@@ -70,6 +81,7 @@ impl McpServer {
             max_pack_tokens,
             tool_router: Self::tool_router(),
             prompt_router: Self::prompt_router(),
+            workspace_tree_cache: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -77,6 +89,49 @@ impl McpServer {
         let service = self.serve(stdio()).await?;
         service.waiting().await?;
         Ok(())
+    }
+
+    /// Get workspace trees with caching (TTL: 60 seconds).
+    async fn get_workspace_trees(
+        &self,
+    ) -> Result<Vec<repocontext_core::ProjectTree>, repocontext_core::Error> {
+        // Try to get cached trees
+        {
+            let cache = self.workspace_tree_cache.lock().unwrap();
+            if let Some(cached) = cache.as_ref()
+                && cached.cached_at.elapsed() < WORKSPACE_TREE_CACHE_TTL
+            {
+                return Ok(cached.trees.clone());
+            }
+        }
+
+        // Cache miss or expired, compute fresh
+        let roots: Vec<PathBuf> = self.allowed_roots.iter().cloned().collect();
+        let trees = if roots.is_empty() {
+            Vec::new()
+        } else {
+            let mut trees = Vec::with_capacity(roots.len());
+            for root in roots {
+                let src = root.to_string_lossy().into_owned();
+                trees.push(repocontext_core::get_project_tree(
+                    &src,
+                    None,
+                    PackConfig::default(),
+                )?);
+            }
+            trees
+        };
+
+        // Update cache
+        {
+            let mut cache = self.workspace_tree_cache.lock().unwrap();
+            *cache = Some(CachedWorkspaceTree {
+                trees: trees.clone(),
+                cached_at: Instant::now(),
+            });
+        }
+
+        Ok(trees)
     }
 }
 

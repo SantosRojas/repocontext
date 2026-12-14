@@ -1,8 +1,5 @@
 //! MCP server info, resources, and request handlers.
 
-use std::path::PathBuf;
-
-use repocontext_core::PackConfig;
 use rmcp::{
     ErrorData as McpError, ServerHandler,
     model::{
@@ -71,54 +68,35 @@ impl ServerHandler for McpServer {
                     .unwrap_or_else(|e| format!("Error serializing roots: {e}")),
             ),
             "repocontext://workspace-tree" | "repocontext://workspace-summary" => {
-                let roots: Vec<PathBuf> = self.allowed_roots.iter().cloned().collect();
-                if roots.is_empty() {
-                    Some("No local roots authorized".to_owned())
-                } else {
-                    let is_tree = uri == "repocontext://workspace-tree";
-                    match tokio::task::spawn_blocking(move || {
-                        let mut trees = Vec::with_capacity(roots.len());
-                        for root in roots {
-                            let src = root.to_string_lossy().into_owned();
-                            trees.push(repocontext_core::get_project_tree(
-                                &src,
-                                None,
-                                PackConfig::default(),
-                            )?);
+                let is_tree = uri == "repocontext://workspace-tree";
+                match self.get_workspace_trees().await {
+                    Ok(trees) if is_tree => {
+                        if trees.len() == 1 {
+                            Some(trees[0].tree.clone())
+                        } else {
+                            Some(
+                                trees
+                                    .into_iter()
+                                    .map(|t| format!("=== {} ===\n{}", t.repository.name, t.tree))
+                                    .collect::<Vec<_>>()
+                                    .join("\n\n"),
+                            )
                         }
-                        Ok::<_, repocontext_core::Error>(trees)
-                    })
-                    .await
-                    {
-                        Ok(Ok(trees)) if is_tree => {
-                            if trees.len() == 1 {
-                                Some(trees[0].tree.clone())
-                            } else {
-                                Some(
-                                    trees
-                                        .into_iter()
-                                        .map(|t| format!("=== {} ===\n{}", t.repository.name, t.tree))
-                                        .collect::<Vec<_>>()
-                                        .join("\n\n"),
-                                )
-                            }
-                        }
-                        Ok(Ok(trees)) => {
-                            if trees.len() == 1 {
-                                Some(
-                                    serde_json::to_string_pretty(&trees[0])
-                                        .unwrap_or_else(|e| format!("Error serializing: {e}")),
-                                )
-                            } else {
-                                Some(
-                                    serde_json::to_string_pretty(&trees)
-                                        .unwrap_or_else(|e| format!("Error serializing: {e}")),
-                                )
-                            }
-                        }
-                        Ok(Err(error)) => Some(format!("Unable to inspect workspace: {error}")),
-                        Err(error) => Some(format!("Unable to run query: {error}")),
                     }
+                    Ok(trees) => {
+                        if trees.len() == 1 {
+                            Some(
+                                serde_json::to_string_pretty(&trees[0])
+                                    .unwrap_or_else(|e| format!("Error serializing: {e}")),
+                            )
+                        } else {
+                            Some(
+                                serde_json::to_string_pretty(&trees)
+                                    .unwrap_or_else(|e| format!("Error serializing: {e}")),
+                            )
+                        }
+                    }
+                    Err(error) => Some(format!("Unable to inspect workspace: {error}")),
                 }
             }
             _ => None,
