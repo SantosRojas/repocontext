@@ -18,7 +18,7 @@ mod walker;
 
 pub use compress::extract_symbols_outline;
 pub use config::{ProjectConfig, load_project_config, write_default_config};
-pub use error::{Error, Result};
+pub use error::{Error, ErrorCode, Result};
 pub use git::{
     GitCacheStats, RepoSource, ResolvedRepository, changed_files_since,
     changed_files_since_with_options, clear_git_cache, enforce_git_cache_quota, git_cache_dir,

@@ -6,6 +6,8 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
 ### Added
 - **CI pipeline**: GitHub Actions workflow with `fmt`, `clippy -D warnings`, `test` on Linux, Windows and macOS, `cargo deny`, `cargo audit`, an MSRV 1.90 job, and an MCP stdout purity check that fails if the server writes anything to `stdout`.
 - **Dependency security baseline**: `cargo deny check` and `cargo audit` pass with no advisories. `serde`/`serde_core`/`serde_derive` upgraded to 1.0.230 and `serde_json` to 1.0.157 (RUSTSEC-2026-0649/0650/0659); `chrono` (RUSTSEC-2026-0543, unmaintained) replaced by `jiff` for `analyzed_at`.
@@ -18,6 +20,15 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 - **Opaque root identifiers** in MCP: `list_roots` and resource `repocontext://roots` now return `root_id` (opaque) instead of absolute paths; error messages sanitized to not leak absolute paths.
 - **`omitted_truncated` flag** in `PackReport`: set to `true` when omitted list hits 512-entry cap with a warning.
 - **`--ref` actionable error** for local repositories: suggests `--changed-since` instead of confusing "remote not allowed".
+- **Module split**: `inspect.rs` → `prepare/read/render/search/audit.rs`, `git.rs` → `cache/diff/remote.rs`, `mcp/lib.rs` → `tools/resources/prompts/paths.rs` — no public API changes.
+- **Metadata ranking (`--focus`)**: CLI `--focus` and MCP `focus` boost file relevance by path keywords (crate/module names, path segments) in `pack`, `audit`, `tree`.
+- **Optional on-disk file index**: `.repocontext.index` caches file metadata with 7-day TTL, per-file mtime/size invalidation; `SearchOptions.use_index` enables, `SearchResult.index_used` reports usage.
+- **MCP workspace-tree cache**: 60s TTL in-memory cache for `repocontext://workspace-tree` and `repocontext://workspace-summary` resources.
+- **Index vs walk benchmark**: `benches/index_search.rs` compares search performance with/without file index.
+- **LFS opt-in download**: `--include-lfs` / `include_lfs` detects Git LFS pointers and downloads content via `git lfs checkout`/`pull`; falls back to pointer text on failure.
+- **Tokenizer profiles for Gemini/Llama/Qwen**: heuristic tokenization for `gemini-*`, `llama-*`, `qwen-*` model names.
+- **Stable error codes**: `ErrorCode` (E001–E010) with `Display` for programmatic handling across CLI and MCP; `Error::code()` method.
+- **cargo-deny bans configuration**: transitive duplicate allowances for `foldhash`, `hashbrown`, `syn`, `windows-link`, `windows-sys`.
 
 ### Fixed
 - **Git version check at startup**: `resolve_source` valida `git --version` >= 2.30.0 con mensaje accionable si Git no está instalado o es muy viejo.
@@ -28,6 +39,24 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 - **Metadatos escapados en Markdown/texto**: campos `name`, `source`, `commit`, `analyzed_at` se escapan en `render_markdown` (backticks → fullwidth, newlines → espacio) y `render_text` (newlines → espacio) para evitar salida rota.
 - **`git diff` acotado en memoria**: la salida se lee por streaming con tope `max_bytes + 64 KiB`; al superarse se termina Git y el parche se marca como truncado, descartando la última línea o ruta incompleta antes de redactar.
 - **`include_patterns` del proyecto no reactivan `target/` ni `node_modules/`**: los patrones de `repocontext.toml` que podrían incluir directorios excluidos por defecto se descartan; un `--include` explícito del operador mantiene el bypass.
+- **`stderr` de Git drenado hasta EOF**: los comandos con salida extensa ya no pueden bloquearse ni fallar por `EPIPE`; solo se retienen los primeros 64 KiB para el mensaje de error.
+- **Redacción de secretos con puntuación de código**: valores como `hunter2(super)api`, `abc<def>ghij`, `a::bcdefghij` o `ab(cd)efghij` ya no se omiten por contener `()`, `<>` o `::`; solo se conservan placeholders (`${...}`, `{{...}}`, `<UPPER>`, `$VAR`), tipos (`Option<String>`, `String`) y lecturas de runtime (`env::var`, `os.getenv`, `get_password()`).
+- **Cabeceras `Authorization` y estado Git**: se redactan `Basic`, `Token` y `NTLM` además de `Bearer`; `.git/**` queda bloqueado en lectura individual y por lotes.
+- **Rutas Windows case-insensitive**: `read`, `outline` y MCP `read_filtered_file` aceptan rutas absolutas dentro de la raíz permitida independientemente de mayúsculas/minúsculas (tanto en forma `C:\...` como `\\?\C:\...`).
+- **Inferencia de raíz en `outline`**: resuelve la raíz desde el directorio de trabajo o el ancestro más cercano con `repocontext.toml`/`.git`, aplicando los patrones personalizados de secretos sin exigir `--root`.
+- **Etiqueta de tokenizer en CLI**: el resumen (`exactos` vs `estimados`) usa el modelo efectivo (`report.model`) resuelto tras aplicar `repocontext.toml`.
+- **`read_file_range` en archivos vacíos**: devuelve `end_line: 0` cuando `total_lines == 0` y expone `next_start_line` cuando el rango queda truncado.
+- **`--ref` en repositorios locales**: error claro (`--ref solo se admite para repositorios remotos; para un checkout local use --changed-since <ref>`) en lugar de "origen remoto no permitido".
+- **`omitted_truncated` en el reporte**: cuando la lista de archivos omitidos supera 512 entradas se marca la bandera y se emite un warning, en lugar de truncar silenciosamente.
+- **`git diff` acotado en memoria**: la salida se lee por streaming con tope `max_bytes + 64 KiB`; al superarse se termina Git y el parche se marca como truncado, descartando la última línea o ruta incompleta antes de redactar.
+- **`include_patterns` del proyecto no reactivan `target/` ni `node_modules/`**: los patrones de `repocontext.toml` que podrían incluir directorios excluidos por defecto se descartan; un `--include` explícito del operador mantiene el bypass.
+- **`stderr` de Git drenado hasta EOF**: los comandos con salida extensa ya no pueden bloquearse ni fallar por `EPIPE`; solo se retienen los primeros 64 KiB para el mensaje de error.
+- **Redacción de secretos con puntuación de código**: valores como `hunter2(super)api`, `abc<def>ghij`, `a::bcdefghij` o `ab(cd)efghij` ya no se omiten por contener `()`, `<>` o `::`; solo se conservan placeholders (`${...}`, `{{...}}`, `<UPPER>`, `$VAR`), tipos (`Option<String>`, `String`) y lecturas de runtime (`env::var`, `os.getenv`, `get_password()`).
+- **Cabeceras `Authorization` y estado Git**: se redactan `Basic`, `Token` y `NTLM` además de `Bearer`; `.git/**` queda bloqueado en lectura individual y por lotes.
+- **Rutas Windows case-insensitive**: `read`, `outline` y MCP `read_filtered_file` aceptan rutas absolutas dentro de la raíz permitida independientemente de mayúsculas/minúsculas (tanto en forma `C:\...` como `\\?\C:\...`).
+- **Inferencia de raíz en `outline`**: resuelve la raíz desde el directorio de trabajo o el ancestro más cercano con `repocontext.toml`/`.git`, aplicando los patrones personalizados de secretos sin exigir `--root`.
+- **Etiqueta de tokenizer en CLI**: el resumen (`exactos` vs `estimados`) usa el modelo efectivo (`report.model`) resuelto tras aplicar `repocontext.toml`.
+- **`read_file_range` en archivos vacíos**: devuelve `end_line: 0` cuando `total_lines == 0` y expone `next_start_line` cuando el rango queda truncado.
 
 ### Changed
 - **Selección por relevancia antes de leer**: `pack` ordena los candidatos por ruta y lenguaje antes de reservar `max_total_bytes`, y limita la lectura a `2× max_tokens` estimados cuando hay presupuesto de tokens. La salida sigue ordenada por ruta.
@@ -52,30 +81,13 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
   - **`search_repository` mejorado**: escaneo paralelo con `rayon`, modos `content` (con `context_lines` y `offset`), `files_with_matches` y `count`, además de `--changed-since` en `tree`, `list`, `search` y `audit`.
   - **Caché remota con TTL** (`REPOCONTEXT_REMOTE_CACHE_TTL_SECS`, 60 s por defecto) y exclusión de lockfiles por defecto (`include_lockfiles = false`, opt-in con `--include-lockfiles`).
 - **Configuración `deny.toml`** para auditoría de licencias/advisories con `cargo-deny`.
-
-### Changed
 - **Seguridad en `search_repository` y `SecretScanner`**: `search_repository` redacta cada archivo *antes* de evaluar la búsqueda para evitar sondeo de secretos; `SecretScanner` soporta comillas escapadas (`\"`) y evita falsos positivos sobre anotaciones de tipos y llamadas de código (`Option<String>`, `env::var(...)`).
 - **Multi-raíz MCP y rutas en `outline`**: `--allow-root` conserva el orden indicado por el operador, rechaza rutas relativas ambiguas entre raíces, expone `repocontext://roots` y relativiza rutas en `extract_symbols_outline`.
 - **Rutas Git y walker**: `changed_files_since` usa `-c core.quotepath=false -z`, los patrones terminados en `/` o nombres de carpeta existentes se expanden a `dir/**`, y `build`/`dist` ya no se omiten dentro de subdirectorios cuando no están ignorados ni en la raíz.
-
-### Changed
 - **`.repocontextignore`** ahora usa el motor `ignore::gitignore::GitignoreBuilder`, soportando sintaxis gitignore completa (negaciones `!`, patrones en subdirectorios, anclado `/ruta` y reglas de directorio) con límites de seguridad de 64 KiB y 512 reglas.
 - **Compresión heurística honesta**: para lenguajes sin gramática Tree-sitter, el encabezado declara explícitamente que los cuerpos no se garantizan omitidos y excluye llamadas calificadas (p. ej. `System.out.println(...)`).
 - **Privacidad del campo `source`**: los repositorios locales se reportan como ruta relativa al directorio de trabajo o `./<nombre>`, sin exponer rutas absolutas ni nombres de usuario.
 - **Plantillas `.env`**: `.env.example`, `.env.sample`, `.env.template` y `.env.dist` se incluyen por defecto; `.env` reales y variantes de entorno continúan bloqueados.
-
-### Fixed
-- **`--ref` en repositorios locales**: error claro (`--ref solo se admite para repositorios remotos; para un checkout local use --changed-since <ref>`) en lugar de "origen remoto no permitido".
-- **`omitted_truncated` en el reporte**: cuando la lista de archivos omitidos supera 512 entradas se marca la bandera y se emite un warning, en lugar de truncar silenciosamente.
-- **`git diff` acotado en memoria**: la salida se lee por streaming con tope `max_bytes + 64 KiB`; al superarse se termina Git y el parche se marca como truncado, descartando la última línea o ruta incompleta antes de redactar.
-- **`include_patterns` del proyecto no reactivan `target/` ni `node_modules/`**: los patrones de `repocontext.toml` que podrían incluir directorios excluidos por defecto se descartan; un `--include` explícito del operador mantiene el bypass.
-- **`stderr` de Git drenado hasta EOF**: los comandos con salida extensa ya no pueden bloquearse ni fallar por `EPIPE`; solo se retienen los primeros 64 KiB para el mensaje de error.
-- **Redacción de secretos con puntuación de código**: valores como `hunter2(super)api`, `abc<def>ghij`, `a::bcdefghij` o `ab(cd)efghij` ya no se omiten por contener `()`, `<>` o `::`; solo se conservan placeholders (`${...}`, `{{...}}`, `<UPPER>`, `$VAR`), tipos (`Option<String>`, `String`) y lecturas de runtime (`env::var`, `os.getenv`, `get_password()`).
-- **Cabeceras `Authorization` y estado Git**: se redactan `Basic`, `Token` y `NTLM` además de `Bearer`; `.git/**` queda bloqueado en lectura individual y por lotes.
-- **Rutas Windows case-insensitive**: `read`, `outline` y MCP `read_filtered_file` aceptan rutas absolutas dentro de la raíz permitida independientemente de mayúsculas/minúsculas (tanto en forma `C:\...` como `\\?\C:\...`).
-- **Inferencia de raíz en `outline`**: resuelve la raíz desde el directorio de trabajo o el ancestro más cercano con `repocontext.toml`/`.git`, aplicando los patrones personalizados de secretos sin exigir `--root`.
-- **Etiqueta de tokenizer en CLI**: el resumen (`exactos` vs `estimados`) usa el modelo efectivo (`report.model`) resuelto tras aplicar `repocontext.toml`.
-- **`read_file_range` en archivos vacíos**: devuelve `end_line: 0` cuando `total_lines == 0` y expone `next_start_line` cuando el rango queda truncado.
 
 ## [0.1.0] - 2026-12-06
 

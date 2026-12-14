@@ -29,6 +29,13 @@ multiple-versions = "warn"
 wildcards = "deny"
 highlight = "all"
 
+# Transitive duplicates we cannot easily resolve without major dependency upgrades
+# foldhash: hashbrown 0.15.5 (petgraph/tree_magic_mini/arboard) vs 0.17.2 (indexmap/rmcp/serde_json)
+# hashbrown: same as above
+# syn: v2 (tracing-attributes) vs v3 (clap_derive/darling/rmcp-macros)
+# windows-link: 0.2.1 (gethostname/jiff) vs 0.101.0 (windows-sys/anstyle)
+# windows-sys: 0.61.2 (arboard/rustix) vs 0.101.0 (anstyle-query/anstyle-wincon/dirs-sys)
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
