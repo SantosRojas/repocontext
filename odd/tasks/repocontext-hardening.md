@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo.
-**Progreso:** 25 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 5/5 (F2-03 completo; F2-04 parcial: gramáticas)
+**Progreso:** 25 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 5/5 (F2-03 completo; F2-04: LFS opt-in + gramáticas; quedan tokenizers)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -511,8 +511,13 @@ versionándola explícitamente.
     `enum_class_body`. Tests por lenguaje: `ruby_outline_*`, `bash_outline_*`, `kotlin_outline_*`,
     `swift_outline_*`, `scala_outline_*`. También se detectan `.gitmodules` y punteros LFS durante
     `pack`/`audit` y se advierten en `report.warnings` (`pack_warns_about_submodules_and_lfs_pointers`,
-    `lfs_pointer_detection_requires_the_spec_header_and_oid`). Queda pendiente el opt-in de LFS y los
-    perfiles de tokenizer.
+    `lfs_pointer_detection_requires_the_spec_header_and_oid`).
+  - **Evidencia 2026-12-14 (opt-in LFS):** `064112e` añade campo `include_lfs` a `PackConfig`,
+    `PackOverrides` y todas las interfaces CLI/MCP. Cuando se habilita (`--include-lfs`), los
+    punteros LFS se detectan y su contenido real se descarga via `git lfs checkout` o
+    `git lfs pull`. Si falla la descarga, se usa el texto del puntero con advertencia.
+    Helpers privados: `download_lfs_content`, `extract_lfs_oid`, `find_git_root`.
+    Quedan pendientes los perfiles de tokenizer para Gemini/Llama/Qwen.
 
 - [ ] **F2-05 · A9 + A7 + A8 + A4 · Release, dependencias y errores**
   - Archivos: `Cargo.toml`, `deny.toml`, `error.rs`, `CHANGELOG.md`, workflow de release.
@@ -663,4 +668,4 @@ API compatible o versionada; CI verde en la matriz.
 
 ## 8. Siguiente paso
 
-Continuar con el resto de **F2-04** (opt-in de LFS y perfiles de tokenizer), dejando cada tarea con evidencia ejecutada antes de marcarla `[x]`.
+Continuar con el resto de **F2-04** (perfiles de tokenizer para Gemini/Llama/Qwen), dejando cada tarea con evidencia ejecutada antes de marcarla `[x]`.
