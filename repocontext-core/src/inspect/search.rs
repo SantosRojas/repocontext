@@ -7,6 +7,7 @@ use crate::{
     Error, PackMode, PackOverrides, Result, SearchFileCount, SearchMatch, SearchMode,
     SearchOptions, SearchResult,
     git::{RepoSource, resolve_source},
+    index::get_files_with_index,
     security::{SecretScanner, ensure_within_root_canonical, is_sensitive_path},
     walker::DiscoveredFile,
 };
@@ -63,12 +64,27 @@ pub fn search_repository(
         .map(|config| config.secrets.custom_patterns.clone())
         .unwrap_or_default();
     let scanner = SecretScanner::new(&custom_patterns)?;
-    let (discovered, mut warnings, _sensitive) =
-        discover_filtered_files(&resolved.path, &effective, operator_explicit_includes)?;
-    let files: Vec<DiscoveredFile> = discovered
-        .into_iter()
-        .filter(|file| !should_skip_lockfile(&file.relative, &effective))
-        .collect();
+
+    // Use index if requested
+    let mut warnings = Vec::new();
+    let (files, index_used) = if options.use_index {
+        let (files, used) = get_files_with_index(&resolved.path, &effective, true)?;
+        // Apply lockfile filter
+        let files: Vec<DiscoveredFile> = files
+            .into_iter()
+            .filter(|file| !should_skip_lockfile(&file.relative, &effective))
+            .collect();
+        (files, used)
+    } else {
+        let (discovered, mut walk_warnings, _sensitive) =
+            discover_filtered_files(&resolved.path, &effective, operator_explicit_includes)?;
+        warnings.append(&mut walk_warnings);
+        let files: Vec<DiscoveredFile> = discovered
+            .into_iter()
+            .filter(|file| !should_skip_lockfile(&file.relative, &effective))
+            .collect();
+        (files, false)
+    };
 
     let pattern_text = if options.is_regex {
         options.query.clone()
@@ -248,7 +264,7 @@ pub fn search_repository(
         truncated,
         scan_limited,
         bytes_scanned: scanned_bytes,
-        index_used: false,
+        index_used,
         files_scanned,
         files_matched,
         warnings,

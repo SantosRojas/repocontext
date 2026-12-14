@@ -62,7 +62,7 @@ pub(crate) fn is_lockfile_name(relative_or_name: &str) -> bool {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct DiscoveredFile {
+pub struct DiscoveredFile {
     pub absolute: PathBuf,
     pub relative: String,
     pub bytes: u64,

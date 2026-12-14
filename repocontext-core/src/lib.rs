@@ -9,6 +9,7 @@ mod config;
 mod error;
 mod format;
 mod git;
+mod index;
 mod inspect;
 mod model;
 mod security;
@@ -23,6 +24,7 @@ pub use git::{
     changed_files_since_with_options, clear_git_cache, enforce_git_cache_quota, git_cache_dir,
     git_cache_quota_bytes, git_cache_stats, resolve_source,
 };
+pub use index::{FileIndex, IndexedFile, build_index, get_files_with_index};
 pub use inspect::{
     audit_repository, audit_repository_with_overrides, diff_repository, get_project_tree,
     get_project_tree_with_overrides, list_repository_files, outline_file, outline_repo_file,
