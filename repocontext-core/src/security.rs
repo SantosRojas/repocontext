@@ -860,4 +860,33 @@ mod tests {
         let by_rel = ensure_within_root(temp.path(), Path::new("src/lib.rs")).unwrap();
         assert_eq!(by_abs, by_rel);
     }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn strip_root_prefix_recovers_every_safe_relative_path(
+            segments in prop::collection::vec("[A-Za-z0-9_-]{1,16}", 1..8),
+        ) {
+            let root = Path::new("root");
+            let mut requested = root.to_path_buf();
+            let mut relative = PathBuf::new();
+            for segment in &segments {
+                requested.push(segment);
+                relative.push(segment);
+            }
+            prop_assert_eq!(strip_root_prefix(root, root, &requested), Some(relative));
+        }
+
+        #[test]
+        fn ensure_within_root_rejects_parent_dir_traversal(
+            first in "[A-Za-z0-9_-]{1,8}",
+            second in "[A-Za-z0-9_-]{1,8}",
+        ) {
+            let temp = tempfile::tempdir().unwrap();
+            let requested = temp.path().join(&first).join("..").join(&second);
+            let error = ensure_within_root(temp.path(), &requested).unwrap_err();
+            prop_assert!(matches!(error, Error::PathOutsideRoot(_)));
+        }
+    }
 }

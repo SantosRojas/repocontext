@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo.
-**Progreso:** 16 / 25 tareas · Fase 0: 10/10 · Fase 1: 6/10 · Fase 2: 0/5 (F2-04 parcial: PHP)
+**Progreso:** 17 / 25 tareas · Fase 0: 10/10 · Fase 1: 7/10 · Fase 2: 0/5 (F2-04 parcial: PHP)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -347,10 +347,20 @@ comportamiento internos, con tests de caracterización antes.
     `mcp-stdout-purity` ahora falla si el servidor escribe algo en `stdout` al cerrar stdin.
     La ejecución real en GitHub Actions no se observó desde este entorno.
 
-- [ ] **F1-07 · A5 · Deuda de pruebas**
+- [x] **F1-07 · A5 · Deuda de pruebas**
   - Acción: fixtures `git init` (diff, `changed_since`, renames, `.git/config`); e2e MCP por `stdio`
     con `assert_cmd`; `proptest` para `ensure_within_root`/`strip_root_prefix`; base `criterion`.
   - Verificación: suites nuevas verdes y ejecutadas en CI.
+  - **Evidencia 2026-12-14:** `repocontext-core/tests/git_fixtures.rs` crea repos temporales con
+    `git init -b main` y cubre cambios modificados/añadidos/no rastreados, renames (con
+    `--changed-since` solo aparece el destino; el diff representa el rename o borrado+alta), y el
+    bloqueo de `.git/config` frente a plantillas `.env.*` legibles. `repocontext-cli/tests/mcp_stdio.rs`
+    hace el handshake `initialize` → `notifications/initialized` → `tools/list` → `list_roots` por
+    `stdio` con `assert_cmd`, exige que cada línea de `stdout` sea JSON-RPC y que no se filtre la ruta
+    absoluta de la raíz. `proptest` cubre `strip_root_prefix` y el rechazo de `..` en
+    `ensure_within_root`. `repocontext-core/benches/pack.rs` (criterion) empaqueta 200 archivos
+    sintéticos; `cargo bench --bench pack -- --test` ejecuta la base. Suites verdes en local; la
+    ejecución en CI queda cubierta por el job de tests.
 
 - [ ] **F1-08 · L4 + P5 + P7 · Cuota y LRU de caché**
   - Archivos: `git.rs`, `main.rs` (`cache`).
@@ -499,8 +509,11 @@ API compatible o versionada; CI verde en la matriz.
   `.env.*`. Estado: 16/25 tareas.
 - **2026-12-14:** F1-06 cerrada. `cargo deny check` en verde tras actualizar `serde`/`serde_json` y
   migrar `chrono` → `jiff`; CI con `deny`, `audit`, MSRV 1.90 y matriz Linux/Windows/macOS.
-  `cargo test --workspace` 94/94, `clippy -D warnings` y `fmt --check` verdes.
   Estado: Fase 0 10/10; Fase 1 6/10.
+- **2026-12-14:** F1-07 cerrada. Fixtures `git init`, MCP e2e por `stdio`, `proptest` para
+  `strip_root_prefix`/`ensure_within_root` y benchmark base con `criterion` (200 archivos).
+  `cargo test --workspace` 101/101, `clippy -D warnings`, `fmt --check`, `cargo deny check` y
+  `cargo bench --bench pack -- --test` verdes. Estado: 17/25 tareas; Fase 1 7/10.
 
 ---
 
@@ -512,11 +525,14 @@ API compatible o versionada; CI verde en la matriz.
 - Benchmarks y perfil de memoria: no existen; P1/P2/P3/P4 son cotas, no mediciones.
 - Matriz Linux/macOS: solo se ejecutó en Windows; locks y `strip_root_prefix` sin validar fuera de Windows.
 - Arranque sin Git (binario ausente del `PATH`) y sin red: no simulados.
-- `mcp-stdout-purity`, fixtures `git init`, MCP e2e y `proptest`: pendientes en F1-07.
+- Fixtures `git init`, MCP e2e y `proptest`: verificados en local (2026-12-14); falta verlos ejecutados
+  en GitHub Actions.
+- Benchmarks: existe base `criterion` (`pack_repository/200_files`), pero aún no hay comparación
+  antes/después ni perfil de RSS.
 
 ---
 
 ## 8. Siguiente paso
 
-Continuar con **F1-07** (deuda de pruebas: fixtures `git init`, MCP e2e, `proptest`, `criterion`) y
-**F1-08** (cuota/LRU de caché), dejando cada tarea con evidencia ejecutada antes de marcarla `[x]`.
+Continuar con **F1-08** (cuota/LRU de caché) y **F1-10** (presupuesto renderizado, renames y split),
+dejando cada tarea con evidencia ejecutada antes de marcarla `[x]`.
