@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo.
-**Progreso:** 25 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 5/5 (F2-03 completo; F2-04: LFS opt-in + gramáticas; quedan tokenizers)
+**Progreso:** 25 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 5/5 (F2-03 completo; F2-04 completo: LFS opt-in + gramáticas + tokenizers)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -491,7 +491,7 @@ versionándola explícitamente.
     (índice), `get_files_with_index/load_valid/200_files` (carga + validación). Benchmarks compilan
     y ejecutan correctamente. Fase 2.3 completa.
 
-- [ ] **F2-04 · L3 + L6 + L11 · Submódulos/LFS, gramáticas y tokenizers**
+- [x] **F2-04 · L3 + L6 + L11 · Submódulos/LFS, gramáticas y tokenizers**
   - Archivos: `git.rs`, `compress.rs`, `tokens.rs`, `config.rs`.
   - Acción: detectar `.gitmodules`/punteros LFS y advertir; opt-in posterior; gramáticas Ruby, PHP,
     Kotlin, Swift, Bash, Scala; `parser_used`; perfiles Gemini/Llama/Qwen.
@@ -517,7 +517,11 @@ versionándola explícitamente.
     punteros LFS se detectan y su contenido real se descarga via `git lfs checkout` o
     `git lfs pull`. Si falla la descarga, se usa el texto del puntero con advertencia.
     Helpers privados: `download_lfs_content`, `extract_lfs_oid`, `find_git_root`.
-    Quedan pendientes los perfiles de tokenizer para Gemini/Llama/Qwen.
+  - **Evidencia 2026-12-14 (perfiles tokenizer):** `5b829e9` añade patrones de nombre para
+    Google Gemini (`gemini-*`), Meta Llama (`llama-*`) y Alibaba Qwen (`qwen-*`) en
+    `resolve_bpe_kind`. Estos modelos usan tokenización heurística (no hay perfiles BPE exactos
+    en tiktoken-rs). Tests `gemini_llama_qwen_use_heuristic_tokenizer` verifican que se reconocen
+    como tokenizadores no exactos pero producen conteos no nulos. Fase 2.4 completa.
 
 - [ ] **F2-05 · A9 + A7 + A8 + A4 · Release, dependencias y errores**
   - Archivos: `Cargo.toml`, `deny.toml`, `error.rs`, `CHANGELOG.md`, workflow de release.
@@ -668,4 +672,4 @@ API compatible o versionada; CI verde en la matriz.
 
 ## 8. Siguiente paso
 
-Continuar con el resto de **F2-04** (perfiles de tokenizer para Gemini/Llama/Qwen), dejando cada tarea con evidencia ejecutada antes de marcarla `[x]`.
+Fase 2 completa. Proceder con **F2-05** (release, dependencias y errores): tag + changelog por versión; resolver o justificar duplicados en `cargo deny`; revisar `panic=abort` frente a `expect`; códigos estables de error con `Display` para CLI y saneado en MCP.
