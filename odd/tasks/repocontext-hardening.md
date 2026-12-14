@@ -481,7 +481,11 @@ versionándola explícitamente.
     archivo. Invalidación por conteo de archivos (factor 2x) y por mtime/size por archivo;
     expiración automática a 7 días. `SearchOptions.use_index` habilita el índice;
     `SearchResult.index_used` indica si se usó. Tests: `index_roundtrip_and_validation`,
-    `index_root_mismatch`. Queda pendiente cachear `workspace-tree` y benchmark índice vs recorrido.
+    `index_root_mismatch`.
+    **Evidencia 2026-12-14 (cache workspace-tree):** `de95183` añade caché en memoria con TTL
+    de 60s para recursos `repocontext://workspace-tree` y `repocontext://workspace-summary`.
+    `McpServer::get_workspace_trees()` devuelve árboles cacheados si no han expirado, sino
+    recalcula y actualiza. Queda pendiente benchmark índice vs recorrido.
 
 - [ ] **F2-04 · L3 + L6 + L11 · Submódulos/LFS, gramáticas y tokenizers**
   - Archivos: `git.rs`, `compress.rs`, `tokens.rs`, `config.rs`.

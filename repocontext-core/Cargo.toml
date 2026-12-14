@@ -54,3 +54,7 @@ tempfile.workspace = true
 [[bench]]
 name = "pack"
 harness = false
+
+[[bench]]
+name = "index_search"
+harness = false
