@@ -4,9 +4,9 @@ use jiff::Timestamp;
 use rayon::prelude::*;
 
 use crate::{
-    AuditReport, DiffResult, Error, FileAudit, FileEntry, FileList, OutlineBatchResult,
-    OutputFormat, PackConfig, PackMode, PackOverrides, PackReport, PackResult, ProjectTree,
-    RepositoryMetadata, Result, SplitMetric, SplitPackResult, SymbolOutline,
+    DiffResult, Error, FileAudit, FileEntry, FileList, OutlineBatchResult, OutputFormat,
+    PackConfig, PackMode, PackOverrides, PackReport, PackResult, ProjectTree, RepositoryMetadata,
+    Result, SplitMetric, SplitPackResult, SymbolOutline,
     compress::{compress_source, extract_symbols_outline},
     git::{
         RepoSource, changed_files_since_with_options, collect_git_diff, resolve_source,
@@ -22,10 +22,12 @@ use crate::{
     },
 };
 
+mod audit;
 mod read;
 mod render;
 mod search;
 
+pub use audit::{audit_repository, audit_repository_with_overrides};
 use read::{is_binary, read_utf8_bounded};
 pub use read::{
     read_file_range, read_filtered_file, read_repo_file, read_repo_file_range,
@@ -115,29 +117,6 @@ pub fn pack_repository_split_with_metric(
     }
     let prepared = prepare_repository(source, revision, ConfigInput::Overrides(overrides))?;
     render_prepared_split(prepared, max_tokens_per_chunk, split_by)
-}
-
-pub fn audit_repository(
-    source: &str,
-    revision: Option<String>,
-    mut config: PackConfig,
-) -> Result<AuditReport> {
-    config.include_tree = false;
-    // A very large explicit budget prevents a repository config from silently truncating audits.
-    config.max_tokens = Some(usize::MAX);
-    let prepared = prepare_repository(source, revision, ConfigInput::Direct(config))?;
-    Ok(build_audit_report(prepared))
-}
-
-pub fn audit_repository_with_overrides(
-    source: &str,
-    revision: Option<String>,
-    mut overrides: PackOverrides,
-) -> Result<AuditReport> {
-    overrides.include_tree = Some(false);
-    overrides.max_tokens = Some(usize::MAX);
-    let prepared = prepare_repository(source, revision, ConfigInput::Overrides(overrides))?;
-    Ok(build_audit_report(prepared))
 }
 
 pub fn get_project_tree(
@@ -426,24 +405,6 @@ fn prepare_repository(
         selected,
         effective,
     })
-}
-
-fn build_audit_report(prepared: PreparedRepository) -> AuditReport {
-    let mut languages: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for file in &prepared.report.files {
-        let entry = languages.entry(file.language.clone()).or_default();
-        entry.0 += 1;
-        entry.1 += file.tokens;
-    }
-    let by_language = languages
-        .into_iter()
-        .map(|(name, (count, tokens))| (name, count, tokens))
-        .collect();
-    AuditReport {
-        repository: prepared.metadata,
-        totals: prepared.report,
-        by_language,
-    }
 }
 
 fn discover_filtered_files(
