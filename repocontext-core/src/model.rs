@@ -237,6 +237,12 @@ pub struct SearchOptions {
     pub context_lines: usize,
     #[serde(default)]
     pub offset: usize,
+    /// Stop scanning after this many file bytes (capped by `max_total_bytes`).
+    #[serde(default)]
+    pub max_scanned_bytes: Option<u64>,
+    /// Stop scanning after this many milliseconds (checked between file batches).
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
 }
 
 fn default_search_max_results() -> usize {
@@ -253,6 +259,8 @@ impl Default for SearchOptions {
             mode: SearchMode::Content,
             context_lines: 0,
             offset: 0,
+            max_scanned_bytes: None,
+            timeout_ms: None,
         }
     }
 }
@@ -296,6 +304,12 @@ pub struct SearchResult {
     #[serde(default)]
     pub total_matches: usize,
     pub truncated: bool,
+    /// True when the scan stopped early because of a byte or time budget.
+    #[serde(default)]
+    pub scan_limited: bool,
+    /// Approximate bytes of file content considered before stopping.
+    #[serde(default)]
+    pub bytes_scanned: u64,
     pub files_scanned: usize,
     pub files_matched: usize,
     pub warnings: Vec<String>,

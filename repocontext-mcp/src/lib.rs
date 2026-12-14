@@ -206,6 +206,10 @@ pub struct SearchArgs {
     pub max_results: Option<usize>,
     /// Skip the first N matches/files for pagination (default 0).
     pub offset: Option<usize>,
+    /// Stop scanning after this many file bytes (bounded by max_total_bytes).
+    pub max_scanned_bytes: Option<u64>,
+    /// Stop scanning after this many milliseconds (checked between file batches).
+    pub timeout_ms: Option<u64>,
     /// Optional glob patterns or directory paths to include.
     pub include_patterns: Option<Vec<String>>,
     /// Optional glob patterns to exclude.
@@ -1164,6 +1168,8 @@ impl McpServer {
             mode: args.mode.map(Into::into).unwrap_or_default(),
             context_lines: args.context_lines.unwrap_or(0),
             offset: args.offset.unwrap_or(0),
+            max_scanned_bytes: args.max_scanned_bytes,
+            timeout_ms: args.timeout_ms,
         };
         match tokio::task::spawn_blocking(move || {
             search_repository(&source, args.revision, overrides, options)
@@ -1638,6 +1644,8 @@ mod tests {
                 context_lines: Some(1),
                 max_results: None,
                 offset: None,
+                max_scanned_bytes: None,
+                timeout_ms: None,
                 include_patterns: None,
                 exclude_patterns: None,
                 changed_since: None,
@@ -1665,6 +1673,8 @@ mod tests {
                 context_lines: None,
                 max_results: None,
                 offset: None,
+                max_scanned_bytes: None,
+                timeout_ms: None,
                 include_patterns: None,
                 exclude_patterns: None,
                 changed_since: None,

@@ -284,6 +284,12 @@ struct SearchArgs {
     /// Skip the first N matches/files for pagination.
     #[arg(long, default_value_t = 0)]
     offset: usize,
+    /// Stop scanning after this many file bytes (bounded by max_total_bytes).
+    #[arg(long)]
+    max_scanned_bytes: Option<u64>,
+    /// Stop scanning after this many milliseconds (checked between file batches).
+    #[arg(long)]
+    timeout_ms: Option<u64>,
     /// Disable Git ignore rules (requires explicit opt-in).
     #[arg(long)]
     include_ignored: bool,
@@ -866,17 +872,22 @@ fn cmd_search(args: SearchArgs) -> anyhow::Result<()> {
             mode,
             context_lines: args.context_lines,
             offset: args.offset,
+            max_scanned_bytes: args.max_scanned_bytes,
+            timeout_ms: args.timeout_ms,
         },
     )
     .context("no se pudo buscar en el repositorio")?;
     let payload = format!("{}\n", serde_json::to_string_pretty(&result)?);
     write_stdout(payload.as_bytes())?;
     eprintln!(
-        "{} coincidencias totales en {} archivos ({} escaneados){}",
+        "{} coincidencias totales en {} archivos ({} escaneados, {} bytes){}",
         result.total_matches,
         result.files_matched,
         result.files_scanned,
-        if result.truncated {
+        result.bytes_scanned,
+        if result.scan_limited {
+            " — escaneo limitado por presupuesto"
+        } else if result.truncated {
             " — truncado"
         } else {
             ""

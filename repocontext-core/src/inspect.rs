@@ -3,7 +3,7 @@ use std::{
     fs,
     io::{BufRead, Read},
     path::Path,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use jiff::Timestamp;
@@ -999,6 +999,16 @@ pub fn search_repository(
     }
     let max_results = options.max_results.clamp(1, 1000);
     let context_lines = options.context_lines.min(10);
+    if options.max_scanned_bytes == Some(0) {
+        return Err(Error::LimitExceeded(
+            "max_scanned_bytes debe ser mayor que cero".into(),
+        ));
+    }
+    if options.timeout_ms == Some(0) {
+        return Err(Error::LimitExceeded(
+            "timeout_ms debe ser mayor que cero".into(),
+        ));
+    }
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
     // Canonicalize the root once to avoid repeated canonicalization.
     let canonical_root = resolved
@@ -1037,17 +1047,34 @@ pub fn search_repository(
     let mut total_matches = 0_usize;
     let mut scanned_bytes = 0_u64;
     let mut truncated = false;
+    let mut scan_limited = false;
     let mut skipped_offset = 0_usize;
+    // A caller may lower (never raise) the aggregate scan budget; the timeout is checked
+    // between batches so parallel scanning can finish the current batch deterministically.
+    let scan_budget = options
+        .max_scanned_bytes
+        .unwrap_or(effective.max_total_bytes)
+        .min(effective.max_total_bytes);
+    let deadline = options
+        .timeout_ms
+        .map(|ms| started + Duration::from_millis(ms));
 
     'chunks: for chunk in files.chunks(64) {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            scan_limited = true;
+            warnings.push(format!(
+                "búsqueda detenida por timeout_ms={}",
+                options.timeout_ms.unwrap_or_default()
+            ));
+            break 'chunks;
+        }
         // Check byte budget sequentially across the batch, then scan/redact in parallel.
         let mut batch = Vec::with_capacity(chunk.len());
         for file in chunk {
-            if scanned_bytes.saturating_add(file.bytes) > effective.max_total_bytes {
-                truncated = true;
+            if scanned_bytes.saturating_add(file.bytes) > scan_budget {
+                scan_limited = true;
                 warnings.push(format!(
-                    "búsqueda detenida por el límite agregado max_total_bytes={} bytes",
-                    effective.max_total_bytes
+                    "búsqueda detenida por max_scanned_bytes={scan_budget} bytes"
                 ));
                 break;
             }
@@ -1145,7 +1172,15 @@ pub fn search_repository(
                 }
             }
         }
-        if truncated || batch.len() < chunk.len() {
+        if truncated || scan_limited || batch.len() < chunk.len() {
+            break 'chunks;
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            scan_limited = true;
+            warnings.push(format!(
+                "búsqueda detenida por timeout_ms={}",
+                options.timeout_ms.unwrap_or_default()
+            ));
             break 'chunks;
         }
     }
@@ -1170,6 +1205,8 @@ pub fn search_repository(
         file_counts,
         total_matches,
         truncated,
+        scan_limited,
+        bytes_scanned: scanned_bytes,
         files_scanned,
         files_matched,
         warnings,
@@ -2336,6 +2373,81 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, Error::LimitExceeded(_)));
+    }
+
+    #[test]
+    fn search_stops_at_scan_byte_budget_without_reporting_truncation() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("a.txt"), "noise ".repeat(100)).unwrap();
+        fs::write(temp.path().join("z.txt"), "needle\n").unwrap();
+
+        let limited = search_repository(
+            temp.path().to_str().unwrap(),
+            None,
+            PackOverrides::default(),
+            SearchOptions {
+                query: "needle".into(),
+                max_scanned_bytes: Some(1),
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(limited.scan_limited);
+        assert!(!limited.truncated);
+        assert_eq!(limited.bytes_scanned, 0);
+        assert!(limited.matches.is_empty());
+        assert!(
+            limited
+                .warnings
+                .iter()
+                .any(|w| w.contains("max_scanned_bytes"))
+        );
+
+        let complete = search_repository(
+            temp.path().to_str().unwrap(),
+            None,
+            PackOverrides::default(),
+            SearchOptions {
+                query: "needle".into(),
+                max_scanned_bytes: Some(1_000_000),
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(!complete.scan_limited);
+        assert_eq!(complete.matches.len(), 1);
+    }
+
+    #[test]
+    fn search_rejects_zero_scan_budget_and_timeout() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("a.txt"), "needle\n").unwrap();
+
+        let zero_bytes = search_repository(
+            temp.path().to_str().unwrap(),
+            None,
+            PackOverrides::default(),
+            SearchOptions {
+                query: "needle".into(),
+                max_scanned_bytes: Some(0),
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(zero_bytes, Error::LimitExceeded(_)));
+
+        let zero_timeout = search_repository(
+            temp.path().to_str().unwrap(),
+            None,
+            PackOverrides::default(),
+            SearchOptions {
+                query: "needle".into(),
+                timeout_ms: Some(0),
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(zero_timeout, Error::LimitExceeded(_)));
     }
 
     #[test]

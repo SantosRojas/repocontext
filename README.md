@@ -148,6 +148,9 @@ repocontext search ./mi-proyecto "PaymentService" -l
 # Búsqueda regex con límite y paginación
 repocontext search ./mi-proyecto "fn\s+\w+_async" --regex --max-results 50 --offset 0
 
+# Acotar coste de búsqueda en monorepos
+repocontext search ./mi-proyecto "TODO" --max-scanned-bytes 5000000 --timeout-ms 2000
+
 # Listar archivos descubiertos (sin cargar contenido)
 repocontext list ./mi-proyecto --limit 500 --changed-since origin/main
 
@@ -158,7 +161,7 @@ repocontext read-range ./mi-proyecto src/lib.rs --start-line 40 --end-line 80
 repocontext diff ./mi-proyecto --base origin/main
 ```
 
-`search` devuelve JSON con `path`, `line`, `column`, `before_context`/`after_context` opcionales y texto redactado antes de evaluar el patrón (evitando sondeo de secretos). `list` devuelve rutas o JSON con tamaño y lenguaje. `read-range` devuelve la porción solicitada, `total_lines` y `next_start_line` si quedó truncado (máximo 5 000 líneas por llamada). `diff` devuelve la lista de archivos modificados/agregados/eliminados/no rastreados y el parche unificado redactado.
+`search` devuelve JSON con `path`, `line`, `column`, `before_context`/`after_context` opcionales y texto redactado antes de evaluar el patrón (evitando sondeo de secretos). `--max-scanned-bytes` y `--timeout-ms` detienen el escaneo entre lotes y marcan `scan_limited` (con `bytes_scanned` y un aviso) sin confundirlo con el truncado por `max_results`. `list` devuelve rutas o JSON con tamaño y lenguaje. `read-range` devuelve la porción solicitada, `total_lines` y `next_start_line` si quedó truncado (máximo 5 000 líneas por llamada). `diff` devuelve la lista de archivos modificados/agregados/eliminados/no rastreados y el parche unificado redactado.
 
 `outline` extrae firmas con rangos de línea (`[Linicio-Lfin]`), campos de structs e interfaces y variantes de enums (en 11 lenguajes vía Tree-sitter) y acepta tanto un archivo como una carpeta; también relativiza la ruta cuando está dentro del repositorio.
 

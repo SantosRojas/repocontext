@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo.
-**Progreso:** 20 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 0/5 (F2-04 parcial: PHP)
+**Progreso:** 20 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 0/5 (F2-03 y F2-04 parciales)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -428,6 +428,14 @@ versionándola explícitamente.
   - Acción: `max_scanned_bytes` y `timeout_ms` en `SearchOptions`/MCP; `truncated`/`scan_limited`;
     ranking por metadata y `--focus`; índice opcional con invalidación; cachear `workspace-tree`.
   - Verificación: búsqueda sin coincidencias no excede el tope; benchmark de índice vs recorrido.
+  - **Evidencia 2026-12-14 (parcial):** `SearchOptions` incorpora `max_scanned_bytes` y `timeout_ms`;
+    el escaneo se detiene entre lotes, respeta el techo `max_total_bytes`, marca `scan_limited`,
+    expone `bytes_scanned` y distingue el corte por presupuesto del truncado por `max_results`.
+    CLI (`--max-scanned-bytes`, `--timeout-ms`) y MCP exponen ambos campos. Tests
+    `search_stops_at_scan_byte_budget_without_reporting_truncation`,
+    `search_rejects_zero_scan_budget_and_timeout` y CLI `cli_search_reports_scan_limits_in_json`.
+    Quedan pendientes el índice opcional, `--focus`, el ranking por metadata y cachear `workspace-tree`,
+    además del benchmark índice vs recorrido.
 
 - [ ] **F2-04 · L3 + L6 + L11 · Submódulos/LFS, gramáticas y tokenizers**
   - Archivos: `git.rs`, `compress.rs`, `tokens.rs`, `config.rs`.
@@ -540,6 +548,10 @@ API compatible o versionada; CI verde en la matriz.
   `--find-renames` opt-in con orden estable y `--split-by rendered` con `rendered_tokens` por parte.
   `cargo test --workspace` 109/109, `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes.
   Estado: 20/25 tareas; Fase 1 10/10.
+- **2026-12-14:** F2-03 parcial. Búsqueda acotada por `max_scanned_bytes`/`timeout_ms`, con
+  `scan_limited` y `bytes_scanned`; CLI y MCP actualizados. `cargo test --workspace` 112/112,
+  `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes. Sigue pendiente el índice
+  opcional, `--focus`, ranking por metadata y caché de `workspace-tree`.
 
 ---
 

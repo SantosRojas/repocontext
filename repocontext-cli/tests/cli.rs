@@ -403,3 +403,23 @@ fn cli_split_by_rendered_and_fail_over_budget() {
     let stderr = String::from_utf8_lossy(&fail.stderr);
     assert!(stderr.contains("max_rendered_tokens"), "{stderr}");
 }
+
+#[test]
+fn cli_search_reports_scan_limits_in_json() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("a.txt"), "noise ".repeat(100)).unwrap();
+    fs::write(repo.path().join("b.txt"), "needle\n").unwrap();
+
+    let output = bin()
+        .arg("search")
+        .arg(repo.path())
+        .arg("needle")
+        .args(["--max-scanned-bytes", "1"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(parsed["scan_limited"], true);
+    assert_eq!(parsed["bytes_scanned"], 0);
+    assert_eq!(parsed["matches"].as_array().unwrap().len(), 0);
+}
