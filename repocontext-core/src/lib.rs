@@ -20,7 +20,7 @@ pub use config::{ProjectConfig, load_project_config, write_default_config};
 pub use error::{Error, Result};
 pub use git::{
     GitCacheStats, RepoSource, ResolvedRepository, changed_files_since, clear_git_cache,
-    git_cache_dir, git_cache_stats, resolve_source,
+    enforce_git_cache_quota, git_cache_dir, git_cache_quota_bytes, git_cache_stats, resolve_source,
 };
 pub use inspect::{
     audit_repository, audit_repository_with_overrides, diff_repository, get_project_tree,

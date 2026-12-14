@@ -13,7 +13,7 @@ use anyhow::Context;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use repocontext_core::{
     OutputFormat, PackMode, PackOverrides, PackReport, SearchMode, SearchOptions,
-    audit_repository_with_overrides, clear_git_cache, diff_repository,
+    audit_repository_with_overrides, clear_git_cache, diff_repository, enforce_git_cache_quota,
     get_project_tree_with_overrides, git_cache_stats, is_exact_tokenizer, list_repository_files,
     outline_file, outline_repository, pack_repository_split_with_overrides,
     pack_repository_with_overrides, read_file_range, read_filtered_file, relativize_to_root,
@@ -343,8 +343,10 @@ struct CacheArgs {
 
 #[derive(Debug, Subcommand)]
 enum CacheAction {
-    /// Show the Git mirror cache location, mirror count, and disk usage.
+    /// Show the Git mirror cache location, mirror count, disk usage, and quota.
     Info,
+    /// Evict least-recently-used mirrors until the cache fits its quota.
+    Gc,
     /// Remove all cached bare Git mirrors.
     Clean,
 }
@@ -934,11 +936,28 @@ fn cmd_cache(args: CacheArgs) -> anyhow::Result<()> {
     match args.action {
         CacheAction::Info => {
             let stats = git_cache_stats()?;
+            let quota = if stats.quota_bytes == 0 {
+                "unlimited".to_owned()
+            } else {
+                format!("{:.2} MiB", stats.quota_bytes as f64 / (1024.0 * 1024.0))
+            };
             let msg = format!(
-                "Cache dir: {}\nMirrors: {}\nSize: {} bytes ({:.2} MiB)\n",
+                "Cache dir: {}\nMirrors: {}\nSize: {} bytes ({:.2} MiB)\nQuota: {}\n",
                 stats.directory.display(),
                 stats.mirror_count,
                 stats.total_bytes,
+                stats.total_bytes as f64 / (1024.0 * 1024.0),
+                quota
+            );
+            write_stdout(msg.as_bytes())?;
+        }
+        CacheAction::Gc => {
+            let freed = enforce_git_cache_quota()?;
+            let stats = git_cache_stats()?;
+            let msg = format!(
+                "Caché ajustada a la cuota: {:.2} MiB liberados ({} mirrors, {:.2} MiB en uso)\n",
+                freed as f64 / (1024.0 * 1024.0),
+                stats.mirror_count,
                 stats.total_bytes as f64 / (1024.0 * 1024.0)
             );
             write_stdout(msg.as_bytes())?;

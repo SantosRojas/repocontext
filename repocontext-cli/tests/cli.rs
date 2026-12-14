@@ -327,3 +327,31 @@ fn pack_rejects_ref_for_local_repository_with_actionable_error() {
     assert!(stderr.contains("--changed-since"), "{stderr}");
     assert!(!stderr.contains("origen remoto no permitido"), "{stderr}");
 }
+
+#[test]
+fn cache_info_reports_quota_and_gc_is_safe_on_empty_cache() {
+    // Redirect the cache into a tempdir so the test never touches the user cache.
+    let cache = tempfile::tempdir().unwrap();
+
+    let info = bin()
+        .args(["cache", "info"])
+        .env("LOCALAPPDATA", cache.path())
+        .env("XDG_CACHE_HOME", cache.path())
+        .output()
+        .unwrap();
+    assert!(info.status.success(), "{info:?}");
+    let text = String::from_utf8_lossy(&info.stdout);
+    assert!(text.contains("Quota:"), "{text}");
+    assert!(text.contains("Mirrors: 0"), "{text}");
+
+    let gc = bin()
+        .args(["cache", "gc"])
+        .env("LOCALAPPDATA", cache.path())
+        .env("XDG_CACHE_HOME", cache.path())
+        .output()
+        .unwrap();
+    assert!(gc.status.success(), "{gc:?}");
+    let text = String::from_utf8_lossy(&gc.stdout);
+    assert!(text.contains("cuota"), "{text}");
+    assert!(text.contains("0.00 MiB liberados"), "{text}");
+}

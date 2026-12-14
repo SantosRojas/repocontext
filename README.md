@@ -118,6 +118,7 @@ repocontext outline ./proyecto/src/lib.rs --root ./proyecto
 repocontext read ./proyecto ./src/lib.rs
 repocontext init ./proyecto
 repocontext cache info
+repocontext cache gc
 repocontext cache clean
 ```
 
@@ -287,7 +288,7 @@ Se aceptan:
 
 Se admite seleccionar una rama, tag o commit mediante `--ref` / `revision`. No se admiten `file://`, `git://`, `ext::` ni contraseñas embebidas.
 
-El primer acceso crea un mirror Git en la caché de usuario (`dirs::cache_dir()/repocontext/git-mirrors`) y reutiliza esa copia durante un TTL configurable con `REPOCONTEXT_REMOTE_CACHE_TTL_SECS` (60 segundos por defecto; `0` fuerza refresco en cada llamada) para evitar múltiples `git remote update` seguidos durante una misma sesión de agente. Cada operación usa un checkout temporal aislado que se elimina al terminar. El repositorio fuente no se modifica. Las actualizaciones de caché se serializan mediante bloqueo entre procesos. Si la actualización falla pero ya existe un mirror correcto, se puede utilizar la última copia almacenada; revisa el commit del reporte para confirmar exactamente qué se analizó. Los mirrors completos pueden ser grandes: usa límites de red y almacenamiento en entornos que procesen fuentes no confiables.
+El primer acceso crea un mirror Git en la caché de usuario (`dirs::cache_dir()/repocontext/git-mirrors`) y reutiliza esa copia durante un TTL configurable con `REPOCONTEXT_REMOTE_CACHE_TTL_SECS` (60 segundos por defecto; `0` fuerza refresco en cada llamada) para evitar múltiples `git remote update` seguidos durante una misma sesión de agente. La caché respeta una cuota de bytes con evicción LRU (`REPOCONTEXT_GIT_CACHE_MAX_BYTES`, 2 GiB por defecto; `0` desactiva) que se aplica al reutilizar un mirror o con `repocontext cache gc`. Cada operación usa un checkout temporal aislado que se elimina al terminar. El repositorio fuente no se modifica. Las actualizaciones de caché se serializan mediante bloqueo entre procesos. Si la actualización falla pero ya existe un mirror correcto, se puede utilizar la última copia almacenada; revisa el commit del reporte para confirmar exactamente qué se analizó. Los mirrors completos pueden ser grandes: usa límites de red y almacenamiento en entornos que procesen fuentes no confiables.
 
 ### Hosts privados y protección contra SSRF
 

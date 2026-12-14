@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo.
-**Progreso:** 17 / 25 tareas · Fase 0: 10/10 · Fase 1: 7/10 · Fase 2: 0/5 (F2-04 parcial: PHP)
+**Progreso:** 18 / 25 tareas · Fase 0: 10/10 · Fase 1: 8/10 · Fase 2: 0/5 (F2-04 parcial: PHP)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -362,11 +362,19 @@ comportamiento internos, con tests de caracterización antes.
     sintéticos; `cargo bench --bench pack -- --test` ejecuta la base. Suites verdes en local; la
     ejecución en CI queda cubierta por el job de tests.
 
-- [ ] **F1-08 · L4 + P5 + P7 · Cuota y LRU de caché**
+- [x] **F1-08 · L4 + P5 + P7 · Cuota y LRU de caché**
   - Archivos: `git.rs`, `main.rs` (`cache`).
   - Acción: `max_cache_bytes` con LRU por `last-used`; `cache gc`; borrar y medir en una sola pasada;
     coordinar `clean` con el lock.
   - Verificación: test de evicción con mirrors sintéticos; `cache stats` coherente tras `gc`.
+  - **Evidencia 2026-12-14:** `REPOCONTEXT_GIT_CACHE_MAX_BYTES` (2 GiB por defecto, `0` ilimitado)
+    activa evicción LRU por sello `.used`; `enforce_cache_quota_in` ordena por último uso, omite el
+    mirror en uso y toma el lock de cada entrada antes de borrarla; se ejecuta al reutilizar un mirror.
+    `repocontext cache gc` fuerza el ajuste y `cache info` muestra la cuota. `clear_git_cache` cuenta y
+    borra en un solo recorrido (`remove_path_counting`). Tests
+    `cache_quota_evicts_least_recently_used_mirrors`, `cache_quota_keeps_the_mirror_in_use`,
+    `cache_clean_counts_and_removes_in_one_pass` y CLI `cache_info_reports_quota_and_gc_is_safe_on_empty_cache`
+    (con `LOCALAPPDATA`/`XDG_CACHE_HOME` redirigidos a un tempdir).
 
 - [x] **F1-09 · L2 + L9 · Git accionable y plantillas `.env`**
   - Archivos: `git.rs`, `inspect.rs`, `security.rs`, `README.md`.
@@ -514,6 +522,9 @@ API compatible o versionada; CI verde en la matriz.
   `strip_root_prefix`/`ensure_within_root` y benchmark base con `criterion` (200 archivos).
   `cargo test --workspace` 101/101, `clippy -D warnings`, `fmt --check`, `cargo deny check` y
   `cargo bench --bench pack -- --test` verdes. Estado: 17/25 tareas; Fase 1 7/10.
+- **2026-12-14:** F1-08 cerrada. Cuota de caché Git con evicción LRU, sellos `.used`, `cache gc`,
+  borrado y medición en un recorrido, y `cache info` con cuota. `cargo test --workspace` 105/105,
+  `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes. Estado: 18/25 tareas; Fase 1 8/10.
 
 ---
 
@@ -534,5 +545,5 @@ API compatible o versionada; CI verde en la matriz.
 
 ## 8. Siguiente paso
 
-Continuar con **F1-08** (cuota/LRU de caché) y **F1-10** (presupuesto renderizado, renames y split),
-dejando cada tarea con evidencia ejecutada antes de marcarla `[x]`.
+Continuar con **F1-10** (presupuesto renderizado, renames y split), dejando cada tarea con evidencia
+ejecutada antes de marcarla `[x]`; después abrir la Fase 2.
