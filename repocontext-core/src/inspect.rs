@@ -17,7 +17,7 @@ use crate::{
     SearchFileCount, SearchMatch, SearchMode, SearchOptions, SearchResult, SplitMetric,
     SplitPackResult, SymbolOutline,
     compress::{compress_source, extract_symbols_outline},
-    format::{self, RenderFile},
+    format::{self, OwnedRenderFile, RenderFile},
     git::{
         RepoSource, changed_files_since_with_options, collect_git_diff, resolve_source,
         validate_diff_base,
@@ -439,13 +439,13 @@ fn render_prepared(mut prepared: PreparedRepository) -> Result<PackResult> {
     } else {
         String::new()
     };
-    let rendered: Vec<RenderFile<'_>> = prepared
+    let mut rendered: Vec<OwnedRenderFile> = prepared
         .selected
-        .iter()
-        .map(|file| RenderFile {
-            path: &file.discovered.relative,
-            language: &file.language,
-            content: &file.content,
+        .into_iter()
+        .map(|file| OwnedRenderFile {
+            path: file.discovered.relative,
+            language: file.language,
+            content: file.content,
             lines: file.lines,
             tokens: file.tokens,
             redacted: file.redacted,
@@ -456,7 +456,7 @@ fn render_prepared(mut prepared: PreparedRepository) -> Result<PackResult> {
         &prepared.metadata,
         &prepared.report,
         &tree,
-        &rendered,
+        &mut rendered,
     );
     let rendered_tokens = TokenCounter::for_model(&prepared.effective.model).count(&content);
     prepared.report.rendered_tokens = rendered_tokens;
@@ -578,7 +578,7 @@ fn render_chunk_group(prepared: &PreparedRepository, group: &[&LoadedFile]) -> R
         ..PackReport::default()
     };
     let mut file_paths = Vec::with_capacity(group.len());
-    let mut rendered = Vec::with_capacity(group.len());
+    let mut rendered: Vec<RenderFile<'_>> = Vec::with_capacity(group.len());
     for file in group {
         chunk_report.included_files += 1;
         chunk_report.total_bytes = chunk_report
@@ -616,7 +616,7 @@ fn render_chunk_group(prepared: &PreparedRepository, group: &[&LoadedFile]) -> R
         &prepared.metadata,
         &chunk_report,
         &tree,
-        &rendered,
+        &mut rendered,
     );
     let rendered_tokens = TokenCounter::for_model(&prepared.effective.model).count(&content);
     RenderedChunk {

@@ -172,7 +172,7 @@ repocontext diff ./mi-proyecto --base origin/main
 - `--include-ignored` permite omitir las reglas de ignorado Git en la CLI manual. Las exclusiones sensibles y los directorios internos siguen bloqueados.
 - Los secretos se redactan por defecto. `--no-redact` solo existe en CLI y debe reservarse para flujos locales controlados.
 - Los archivos `.env` reales se excluyen, pero las plantillas comprometidas `.env.example`, `.env.sample`, `.env.template` y `.env.dist` sí se incluyen por ser seguras y útiles como contexto.
-- MCP siempre mantiene la redacción activada y no permite activar archivos ignorados. Además, limita el tamaño de cada respuesta `pack_repository` con `mcp --max-tokens`.
+- MCP siempre mantiene la redacción activada y no permite activar archivos ignorados. Además, limita el tamaño de cada respuesta `pack_repository` con `mcp --max-tokens` y, por defecto, el origen agregado a 8 MiB (`max_total_bytes`, máximo 32 MiB).
 
 ## 4. Servidor MCP (stdio)
 

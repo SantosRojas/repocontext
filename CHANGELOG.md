@@ -13,6 +13,7 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 - **Git cache quota and LRU eviction**: `REPOCONTEXT_GIT_CACHE_MAX_BYTES` (2 GiB by default, `0` disables), `.used` stamps, `repocontext cache gc`, quota shown by `cache info`, and a one-pass counted deletion for `cache clean`.
 - **Rendered budget, renames, and split metric**: `max_rendered_tokens` with optional `fail_over_budget` (`--max-rendered-tokens`, `--fail-over-budget`), opt-in `--find-renames` for `--changed-since`, and `--split-by content|rendered` with per-chunk `rendered_tokens`.
 - **Bounded search**: `max_scanned_bytes`/`timeout_ms` (`--max-scanned-bytes`, `--timeout-ms`) stop scans between file batches and report `scan_limited`/`bytes_scanned` separately from `truncated`.
+- **Render incremental y presupuesto de memoria**: XML/Markdown/texto se escriben a un `io::Write` con reserva estimada (máximo 128 MiB) y liberan cada cuerpo tras serializarlo; JSON usa `to_writer_pretty` sin una segunda serialización. La salida sigue siendo byte a byte idéntica. El `pack` del MCP acepta `max_total_bytes` y usa 8 MiB por defecto (máximo 32 MiB).
 - **`forbid(unsafe_code)`** in all crates (`repocontext-core`, `repocontext-mcp`, `repocontext-cli`).
 - **Opaque root identifiers** in MCP: `list_roots` and resource `repocontext://roots` now return `root_id` (opaque) instead of absolute paths; error messages sanitized to not leak absolute paths.
 - **`omitted_truncated` flag** in `PackReport`: set to `true` when omitted list hits 512-entry cap with a warning.

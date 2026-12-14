@@ -134,6 +134,8 @@ pub struct PackArgs {
     pub find_renames: Option<bool>,
     /// Include lockfiles such as Cargo.lock or package-lock.json (default false).
     pub include_lockfiles: Option<bool>,
+    /// Aggregate source byte cap for the packed context (default 8 MiB; hard cap 32 MiB).
+    pub max_total_bytes: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -661,12 +663,19 @@ impl McpServer {
                 self.max_pack_tokens
             ));
         }
+        // MCP responses cross a JSON transport: keep the default well below the
+        // CLI default so a broad pack cannot exhaust the client's memory.
+        let max_total_bytes = args.max_total_bytes.unwrap_or(8 * 1024 * 1024);
+        if max_total_bytes == 0 || max_total_bytes > 32 * 1024 * 1024 {
+            return tool_err("max_total_bytes must be between 1 byte and 32 MiB");
+        }
         let overrides = PackOverrides {
             mode: args.mode.map(Into::into),
             format: args.format.map(Into::into),
             max_tokens: Some(requested_tokens),
             max_rendered_tokens: args.max_rendered_tokens,
             fail_over_budget: args.fail_over_budget,
+            max_total_bytes: Some(max_total_bytes),
             include_patterns: args.include_patterns,
             exclude_patterns: args.exclude_patterns,
             include_ignored: Some(false),
@@ -1566,10 +1575,34 @@ mod tests {
                 changed_since: None,
                 find_renames: None,
                 include_lockfiles: None,
+                max_total_bytes: None,
             }))
             .await
             .unwrap();
         assert_eq!(over_budget.is_error, Some(true));
+
+        let oversized_cap = server
+            .pack_repository(Parameters(PackArgs {
+                source: root.path().to_string_lossy().into_owned(),
+                revision: None,
+                mode: None,
+                format: None,
+                max_tokens: None,
+                max_rendered_tokens: None,
+                fail_over_budget: None,
+                include_patterns: None,
+                exclude_patterns: None,
+                tokenizer: None,
+                include_tree: None,
+                deterministic: None,
+                changed_since: None,
+                find_renames: None,
+                include_lockfiles: None,
+                max_total_bytes: Some(32 * 1024 * 1024 + 1),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(oversized_cap.is_error, Some(true));
 
         let ok_pack = server
             .pack_repository(Parameters(PackArgs {
@@ -1588,6 +1621,7 @@ mod tests {
                 changed_since: None,
                 find_renames: None,
                 include_lockfiles: None,
+                max_total_bytes: None,
             }))
             .await
             .unwrap();

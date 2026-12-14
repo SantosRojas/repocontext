@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo.
-**Progreso:** 20 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 0/5 (F2-03 y F2-04 parciales)
+**Progreso:** 21 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 1/5 (F2-03 y F2-04 parciales)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -411,11 +411,23 @@ CI obligatoria; determinismo sin regresiones.
 Criterio de fase: reducir el coste asintótico y la deuda de diseño, sin romper la API pública o
 versionándola explícitamente.
 
-- [ ] **F2-01 · P2 + C6 + L13 · Render incremental y presupuesto de memoria**
+- [x] **F2-01 · P2 + C6 + L13 · Render incremental y presupuesto de memoria**
   - Archivos: `inspect.rs`, `format.rs`, `model.rs`.
   - Acción: escribir archivo a archivo a un `Write` con reserva estimada; liberar contenidos tras
     renderizar; `to_writer_pretty` en JSON; defaults MCP más bajos; presupuesto de memoria explícito.
   - Verificación: perfil de RSS con repo sintético; JSON idéntico byte a byte.
+  - **Evidencia 2026-12-14:** `format::write_pack` escribe XML/Markdown/texto directamente en un
+    `io::Write` y `render` conserva la firma pública mediante un `StringSink` incremental (sin búfer
+    de bytes intermedio). `OwnedRenderFile` libera el cuerpo de cada archivo tras serializarlo y JSON
+    usa `to_writer_pretty` con una sola serialización. La reserva inicial se limita a
+    `MAX_RENDER_RESERVE` (128 MiB) y el `pack_repository` de MCP acepta `max_total_bytes` con 8 MiB
+    por defecto y 32 MiB como máximo. Tests: `json_streaming_matches_pretty_serialization`,
+    `streaming_render_releases_owned_contents`, `render_reservation_is_capped` y la validación MCP
+    del tope. Perfil de RSS con repo sintético de 200 archivos (~39.7 MiB) y binario `--release`:
+    JSON 171.6 → 125.7 MiB y XML 183.2 → 138.2 MiB; las salidas son byte a byte idénticas entre el
+    binario anterior y el nuevo (SHA-256 `8D886976…` y `FB0DDB96…`). `cargo test --workspace`
+    122/122, `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes. `PackResult.content`
+    sigue materializando el documento final para no cambiar la API pública.
 
 - [ ] **F2-02 · A1 · División de módulos**
   - Archivos: `inspect.rs`, `git.rs`, `mcp/lib.rs`.
@@ -576,6 +588,12 @@ API compatible o versionada; CI verde en la matriz.
   También se detectan `.gitmodules` y punteros LFS y se advierten en `report.warnings`.
   `cargo test --workspace` 119/119, `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes.
   Estado: 20/25 tareas; F2-04 sigue parcial (faltan opt-in de LFS y tokenizers).
+- **2026-12-14:** F2-01 cerrada. Render por streaming hacia `io::Write` (con `StringSink` para
+  conservar `PackResult.content`), liberación de cuerpos tras serializar, `to_writer_pretty` en JSON y
+  reserva máxima de 128 MiB; `pack_repository` de MCP baja el origen agregado a 8 MiB por defecto
+  (máximo 32 MiB). Medición RSS en Windows con repo sintético (~39.7 MiB): JSON 171.6 → 125.7 MiB y
+  XML 183.2 → 138.2 MiB, con salidas idénticas byte a byte. `cargo test --workspace` 122/122,
+  `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes. Estado: 21/25 tareas; Fase 2 1/5.
 
 ---
 
@@ -584,17 +602,19 @@ API compatible o versionada; CI verde en la matriz.
 - `cargo deny check` / `cargo audit`: **verificados en local (2026-12-14)**; la ejecución en GitHub
   Actions de los jobs `deny`/`audit`/`msrv` no se observó desde aquí.
 - Flujos remotos reales (clone, SSH, GCM, DNS rebinding): no ejecutados; S4 es análisis de código.
-- Benchmarks y perfil de memoria: no existen; P1/P2/P3/P4 son cotas, no mediciones.
+- Benchmarks y perfil de memoria: no existen; P1/P2/P3/P4 son cotas, no mediciones. Excepción
+  (2026-12-14): P2/F2-01 tiene un perfil puntual de RSS en Windows, registrado en la evidencia de la
+  tarea; falta repetirlo en Linux/macOS y medir tiempos.
 - Matriz Linux/macOS: solo se ejecutó en Windows; locks y `strip_root_prefix` sin validar fuera de Windows.
 - Arranque sin Git (binario ausente del `PATH`) y sin red: no simulados.
 - Fixtures `git init`, MCP e2e y `proptest`: verificados en local (2026-12-14); falta verlos ejecutados
   en GitHub Actions.
 - Benchmarks: existe base `criterion` (`pack_repository/200_files`), pero aún no hay comparación
-  antes/después ni perfil de RSS.
+  antes/después de tiempos; el perfil de RSS puntual de P2 está en la evidencia de F2-01.
 
 ---
 
 ## 8. Siguiente paso
 
-Continuar con la Fase 2, empezando por **F2-01** (render incremental/memoria), dejando cada tarea con
-evidencia ejecutada antes de marcarla `[x]`.
+Continuar con la Fase 2 por **F2-02** (división de módulos), dejando cada tarea con evidencia
+ejecutada antes de marcarla `[x]`; después quedan F2-03 (índice/ranking) y el resto de F2-04.
