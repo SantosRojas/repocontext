@@ -434,6 +434,11 @@ versionándola explícitamente.
   - Acción: `inspect/{prepare,render,search,read,audit}.rs`, `git/{remote,cache,diff}.rs`,
     `mcp/{tools,resources,prompts,paths}.rs`; sin cambio de API pública.
   - Verificación: tests de caracterización previos; `cargo test` verde tras cada extracción.
+  - **Evidencia 2026-12-14 (parcial):** extraído `inspect/render.rs` con `render_prepared`,
+    `render_prepared_split`, `render_chunk_group`, `TreeNode` y `build_tree`; `inspect.rs` los importa
+    con `use render::{...}` y el resto del módulo no cambia. `cargo test --workspace` 122/122,
+    `clippy -D warnings` y `fmt --check` verdes. Quedan `prepare`, `search`, `read`, `audit`, `git/*`
+    y `mcp/*`.
 
 - [ ] **F2-03 · L14 + L15 + P3 + P6 · Búsqueda acotada e índice opcional**
   - Archivos: `inspect.rs`, `mcp/lib.rs`.
