@@ -180,6 +180,9 @@ struct PackArgs {
     /// Focus keywords (path words, crate/module names) to boost relevance ranking.
     #[arg(long)]
     focus: Option<String>,
+    /// Download and include Git LFS file content (requires git-lfs installed). Disabled by default.
+    #[arg(long)]
+    include_lfs: bool,
     /// Split output across multiple files on file boundaries, up to N content tokens per part (requires --output).
     #[arg(
         long,
@@ -222,6 +225,9 @@ struct TreeArgs {
     /// Focus keywords (path words, crate/module names) to boost relevance ranking.
     #[arg(long)]
     focus: Option<String>,
+    /// Download and include Git LFS file content (requires git-lfs installed). Disabled by default.
+    #[arg(long)]
+    include_lfs: bool,
     /// Emit JSON instead of plain text.
     #[arg(long)]
     json: bool,
@@ -264,6 +270,9 @@ struct AuditArgs {
     /// Focus keywords (path words, crate/module names) to boost relevance ranking.
     #[arg(long)]
     focus: Option<String>,
+    /// Download and include Git LFS file content (requires git-lfs installed). Disabled by default.
+    #[arg(long)]
+    include_lfs: bool,
 }
 
 #[derive(Debug, Args)]
@@ -533,6 +542,7 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
         find_renames: args.find_renames.then_some(true),
         include_lockfiles: args.include_lockfiles.then_some(true),
         focus: args.focus,
+        include_lfs: args.include_lfs.then_some(true),
     };
     if let Some(max_tokens_per_chunk) = args.split_output {
         let base_path = args
@@ -674,6 +684,7 @@ fn cmd_tree(args: TreeArgs) -> anyhow::Result<()> {
         deterministic: args.deterministic.then_some(true),
         changed_since: args.changed_since,
         focus: args.focus,
+        include_lfs: args.include_lfs.then_some(true),
         ..PackOverrides::default()
     };
     let result =
@@ -715,6 +726,7 @@ fn cmd_audit(args: AuditArgs) -> anyhow::Result<()> {
         changed_since: args.changed_since,
         include_lockfiles: args.include_lockfiles.then_some(true),
         focus: args.focus,
+        include_lfs: args.include_lfs.then_some(true),
         ..PackOverrides::default()
     };
     let mut result =

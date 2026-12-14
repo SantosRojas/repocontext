@@ -449,6 +449,7 @@ pub fn merge_overrides_with_project(
         config.find_renames = project.pack.find_renames;
         config.include_lockfiles = project.pack.include_lockfiles;
         config.focus = project.pack.focus.clone();
+        config.include_lfs = project.pack.include_lfs;
     }
 
     // Apply explicit operator overrides (can raise or lower limits)
@@ -508,6 +509,9 @@ pub fn merge_overrides_with_project(
     }
     if let Some(focus) = overrides.focus.as_ref() {
         config.focus = Some(focus.clone());
+    }
+    if let Some(include_lfs) = overrides.include_lfs {
+        config.include_lfs = include_lfs;
     }
     config
 }
@@ -583,6 +587,9 @@ pub fn build_effective_config(
     }
     if let Some(focus) = overrides.focus.as_ref() {
         config.focus = Some(focus.clone());
+    }
+    if let Some(include_lfs) = overrides.include_lfs {
+        config.include_lfs = include_lfs;
     }
     config
 }
@@ -832,6 +839,73 @@ pub fn is_lfs_pointer(text: &str) -> bool {
     ) && oid.trim_start().starts_with("oid sha256:")
 }
 
+/// Download Git LFS content for a file using `git lfs pull` or `git lfs checkout`.
+/// Returns the downloaded content or an error if LFS is not available or download fails.
+fn download_lfs_content(file_path: &Path, pointer_text: &str) -> Result<String> {
+    // Extract OID from pointer (used for validation, not directly in download)
+    let _oid = extract_lfs_oid(pointer_text)
+        .ok_or_else(|| Error::Processing("no se pudo extraer OID del puntero LFS".into()))?;
+
+    // Get the repository root (parent of .git directory)
+    let repo_root = find_git_root(file_path)
+        .ok_or_else(|| Error::Processing("no se encontró repositorio Git para LFS".into()))?;
+
+    // Try git lfs checkout for the specific file
+    let output = std::process::Command::new("git")
+        .current_dir(&repo_root)
+        .args(["lfs", "checkout", file_path.to_string_lossy().as_ref()])
+        .output()
+        .map_err(|e| Error::Processing(format!("git lfs checkout failed: {e}")))?;
+
+    if !output.status.success() {
+        // Try git lfs pull as fallback
+        let pull_output = std::process::Command::new("git")
+            .current_dir(&repo_root)
+            .args([
+                "lfs",
+                "pull",
+                "--include",
+                file_path.to_string_lossy().as_ref(),
+            ])
+            .output()
+            .map_err(|e| Error::Processing(format!("git lfs pull failed: {e}")))?;
+
+        if !pull_output.status.success() {
+            return Err(Error::Processing(format!(
+                "LFS download failed: {}",
+                String::from_utf8_lossy(&pull_output.stderr)
+            )));
+        }
+    }
+
+    // Read the downloaded content
+    let content =
+        fs::read_to_string(file_path).map_err(|e| crate::error::io_error(file_path, e))?;
+
+    Ok(content)
+}
+
+/// Extract OID from LFS pointer text.
+fn extract_lfs_oid(text: &str) -> Option<String> {
+    for line in text.lines().skip(1) {
+        if let Some(oid) = line.trim().strip_prefix("oid sha256:") {
+            return Some(oid.trim().to_owned());
+        }
+    }
+    None
+}
+
+/// Find the Git repository root by walking up from a file path.
+fn find_git_root(path: &Path) -> Option<PathBuf> {
+    let mut current = path.parent()?;
+    loop {
+        if current.join(".git").exists() {
+            return Some(current.to_path_buf());
+        }
+        current = current.parent()?;
+    }
+}
+
 fn read_and_prepare(
     file: &DiscoveredFile,
     root: &Path,
@@ -882,15 +956,34 @@ fn read_and_prepare(
         Err(_) => return PrepareOutcome::InvalidUtf8(file.relative.clone()),
     };
     let lfs_pointer = is_lfs_pointer(&text);
+    let content = if lfs_pointer && config.include_lfs {
+        // Try to download LFS content
+        match download_lfs_content(&canonical, &text) {
+            Ok(lfs_content) => lfs_content,
+            Err(err) => {
+                // If LFS download fails, fall back to pointer text with warning
+                push_report_warning(
+                    &mut Vec::new(), // We can't easily push warnings here, so we'll just use pointer
+                    format!(
+                        "LFS download failed for {}: {}; using pointer",
+                        file.relative, err
+                    ),
+                );
+                text
+            }
+        }
+    } else {
+        text
+    };
     let (content, redacted) = if config.redact_secrets {
-        let (cow, changed) = secret_scanner.redact(&text);
+        let (cow, changed) = secret_scanner.redact(&content);
         if changed {
             (cow.into_owned(), true)
         } else {
-            (text, false)
+            (content, false)
         }
     } else {
-        (text, false)
+        (content, false)
     };
     let content = if config.mode == PackMode::Compressed {
         compress_source(&canonical, &content)

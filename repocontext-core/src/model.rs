@@ -48,6 +48,8 @@ pub struct PackConfig {
     pub include_lockfiles: bool,
     /// Optional metadata focus (path words, crate/module names) used to rank files.
     pub focus: Option<String>,
+    /// Download and include Git LFS file content (requires `git-lfs` installed). Disabled by default.
+    pub include_lfs: bool,
 }
 
 impl Default for PackConfig {
@@ -72,6 +74,7 @@ impl Default for PackConfig {
             find_renames: false,
             include_lockfiles: false,
             focus: None,
+            include_lfs: false,
         }
     }
 }
@@ -105,6 +108,8 @@ pub struct PackOverrides {
     pub include_lockfiles: Option<bool>,
     /// Optional metadata focus (path words, crate/module names) used to rank files.
     pub focus: Option<String>,
+    /// Download and include Git LFS file content (requires `git-lfs` installed).
+    pub include_lfs: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
