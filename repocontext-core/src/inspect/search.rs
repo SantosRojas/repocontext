@@ -13,9 +13,13 @@ use crate::{
 
 use super::{
     ConfigInput, discover_filtered_files, load_project_config_for_walk, metadata_from_resolved,
-    read_utf8_bounded, should_skip_lockfile,
+    read::read_utf8_bounded, should_skip_lockfile,
 };
 
+/// Searches repository text and returns redacted matching lines.
+///
+/// Each candidate file is redacted *before* regex matching so queries cannot probe
+/// redacted secrets as an oracle, and match columns align with the returned snippet.
 pub fn search_repository(
     source: &str,
     revision: Option<String>,

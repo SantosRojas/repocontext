@@ -435,10 +435,12 @@ versionándola explícitamente.
     `mcp/{tools,resources,prompts,paths}.rs`; sin cambio de API pública.
   - Verificación: tests de caracterización previos; `cargo test` verde tras cada extracción.
   - **Evidencia 2026-12-14 (parcial):** extraídos `inspect/render.rs` (`render_prepared`,
-    `render_prepared_split`, `render_chunk_group`, `TreeNode`, `build_tree`) e `inspect/search.rs`
-    (`search_repository`, `clip_search_line`); `inspect.rs` los importa o reexporta con `pub use` y el
-    resto del módulo no cambia. `cargo test --workspace` 122/122, `clippy -D warnings` y `fmt --check`
-    verdes tras cada extracción. Quedan `prepare`, `read`, `audit`, `git/*` y `mcp/*`.
+    `render_prepared_split`, `render_chunk_group`, `TreeNode`, `build_tree`), `inspect/search.rs`
+    (`search_repository`, `clip_search_line`) e `inspect/read.rs` (`read_filtered_file`,
+    `read_file_range`, `read_repo_file*`, `read_repo_files_batch`, `read_utf8_bounded`, `is_binary`);
+    `inspect.rs` los importa o reexporta con `pub use` y el resto del módulo no cambia.
+    `cargo test --workspace` 122/122, `clippy -D warnings` y `fmt --check` verdes tras cada
+    extracción. Quedan `prepare`, `audit`, `git/*` y `mcp/*`.
 
 - [ ] **F2-03 · L14 + L15 + P3 + P6 · Búsqueda acotada e índice opcional**
   - Archivos: `inspect.rs`, `mcp/lib.rs`.
