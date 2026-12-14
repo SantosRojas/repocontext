@@ -1,0 +1,1023 @@
+//! Remote/local repository resolution, Git process helpers, and URL validation.
+
+use std::{
+    fs::{self, OpenOptions},
+    io::Read,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use fs2::FileExt;
+use tempfile::TempDir;
+use url::{Host, Url};
+
+use crate::{Error, Result};
+
+use super::cache::{enforce_cache_quota_in, git_cache_dir, git_cache_quota_bytes};
+
+#[derive(Debug, Clone)]
+pub enum RepoSource {
+    Local(PathBuf),
+    Remote {
+        url: String,
+        revision: Option<String>,
+    },
+}
+
+impl RepoSource {
+    pub fn parse(value: impl AsRef<str>, revision: Option<String>) -> Result<Self> {
+        let value = value.as_ref().trim();
+        if value.is_empty() {
+            return Err(Error::InvalidRemote("origen vacío".into()));
+        }
+        if value.starts_with("https://") || value.starts_with("ssh://") || is_scp_git_url(value) {
+            validate_remote_url(value)?;
+            Ok(Self::Remote {
+                url: value.to_owned(),
+                revision,
+            })
+        } else if value.contains("://") || is_git_remote_helper_url(value) {
+            Err(Error::InvalidRemote(
+                "solo se permiten HTTPS y SSH; file://, git://, ext:: y helpers remotos están deshabilitados"
+                    .into(),
+            ))
+        } else {
+            if revision.is_some() {
+                return Err(Error::InvalidArgument(
+                    "--ref solo se admite para repositorios remotos; para un checkout local use --changed-since <ref>".into(),
+                ));
+            }
+            Ok(Self::Local(PathBuf::from(value)))
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct ResolvedRepository {
+    pub name: String,
+    pub path: PathBuf,
+    pub source_label: String,
+    pub revision: Option<String>,
+    pub commit: Option<String>,
+    pub branch: Option<String>,
+    _temporary: Option<TempDir>,
+}
+
+/// Checks that Git is available and meets the minimum version requirement.
+/// Returns an error with actionable guidance if Git is not found or too old.
+fn check_git_available() -> Result<()> {
+    const MIN_GIT_VERSION: &str = "2.30.0"; // First version with `git diff --diff-filter` improvements
+    let output = Command::new("git")
+        .arg("--version")
+        .output()
+        .map_err(|e| Error::Git(format!(
+            "no se pudo ejecutar 'git --version': {e}. Asegúrese de que Git esté instalado y en el PATH."
+        )))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::Git(format!(
+            "'git --version' falló: {stderr}. Verifique la instalación de Git."
+        )));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Parse "git version X.Y.Z" or "git version X.Y.Z.windows.N"
+    let version_str = stdout
+        .trim_start_matches("git version ")
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(|c: char| c.is_alphabetic() || c == '.');
+    let parts: Vec<u32> = version_str
+        .split('.')
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    let min_parts: Vec<u32> = MIN_GIT_VERSION
+        .split('.')
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    if parts.len() >= 2 && min_parts.len() >= 2 {
+        let major_ok =
+            parts[0] > min_parts[0] || (parts[0] == min_parts[0] && parts[1] >= min_parts[1]);
+        if !major_ok {
+            return Err(Error::Git(format!(
+                "Git {version_str} detectado; se requiere >= {MIN_GIT_VERSION}. Actualice Git o use una versión compatible."
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn resolve_source(source: RepoSource) -> Result<ResolvedRepository> {
+    // Fail fast with actionable message if Git is not available.
+    check_git_available()?;
+    match source {
+        RepoSource::Local(path) => resolve_local(&path),
+        RepoSource::Remote { url, revision } => resolve_remote(&url, revision),
+    }
+}
+
+fn resolve_local(path: &Path) -> Result<ResolvedRepository> {
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| crate::error::io_error(path, e))?;
+    if !canonical.is_dir() {
+        return Err(Error::InvalidPath(canonical));
+    }
+    let name = canonical
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("repository")
+        .to_owned();
+    let source_label = display_path(&canonical);
+    let (commit, branch) = git_metadata(&canonical);
+    Ok(ResolvedRepository {
+        name,
+        path: canonical,
+        source_label,
+        revision: None,
+        commit,
+        branch,
+        _temporary: None,
+    })
+}
+
+fn display_path(path: &Path) -> String {
+    // Never embed an absolute home directory (and thus the username) in generated
+    // context that is sent to an LLM provider. Prefer a path relative to the cwd;
+    // otherwise fall back to a relative-looking reference to the directory name.
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd = cwd.canonicalize().unwrap_or(cwd);
+        if let Ok(relative) = path.strip_prefix(&cwd) {
+            if relative.as_os_str().is_empty() {
+                return ".".to_owned();
+            }
+            return format!("./{}", relative.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(".");
+    format!("./{name}")
+}
+
+fn resolve_remote(url: &str, revision: Option<String>) -> Result<ResolvedRepository> {
+    validate_remote_url(url)?;
+    validate_remote_destination(url)?;
+    if let Some(ref rev) = revision {
+        validate_revision(rev)?;
+    }
+
+    // A private template/hooks directory prevents hooks from the user's global Git
+    // configuration or init template from running while processing an untrusted remote.
+    let temporary = tempfile::Builder::new()
+        .prefix("repocontext-")
+        .tempdir()
+        .map_err(|e| crate::error::io_error(std::env::temp_dir(), e))?;
+    let empty_global_config = temporary.path().join("empty.gitconfig");
+    fs::write(&empty_global_config, b"")
+        .map_err(|e| crate::error::io_error(&empty_global_config, e))?;
+    let empty_template = temporary.path().join("empty-template");
+    let empty_hooks = temporary.path().join("empty-hooks");
+    fs::create_dir_all(&empty_template).map_err(|e| crate::error::io_error(&empty_template, e))?;
+    fs::create_dir_all(&empty_hooks).map_err(|e| crate::error::io_error(&empty_hooks, e))?;
+
+    // Bare mirrors are cached by origin (not by user credentials or ref). A process-wide
+    // file lock prevents concurrent MCP calls from racing during fetch/update/checkout.
+    let cache_root = git_cache_dir();
+    fs::create_dir_all(&cache_root).map_err(|e| crate::error::io_error(&cache_root, e))?;
+    let cache_key = blake3::hash(url.as_bytes()).to_hex().to_string();
+    let mirror = cache_root.join(cache_key);
+    let lock_path = mirror.with_extension("lock");
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| crate::error::io_error(&lock_path, e))?;
+    lock.lock_exclusive()
+        .map_err(|e| Error::Git(format!("no se pudo bloquear la caché Git: {e}")))?;
+
+    // Keep the mirror lock active for every operation reading or writing `mirror`,
+    // and ensure unlock always runs via RAII even on early error returns.
+    let result = (|| -> Result<PathBuf> {
+        if !mirror.join("HEAD").exists() {
+            // Remove any stale/partial mirror left by a previously interrupted clone.
+            if mirror.exists() {
+                let _ = fs::remove_dir_all(&mirror);
+            }
+            let mut clone = Command::new("git");
+            clone
+                .arg("-c")
+                .arg(format!("core.hooksPath={}", git_config_path(&empty_hooks)))
+                .arg("-c")
+                .arg("core.fsmonitor=false")
+                .arg("clone")
+                .arg("--template")
+                .arg(&empty_template)
+                .arg("--mirror")
+                .arg("--no-recurse-submodules")
+                .arg("--")
+                .arg(url)
+                .arg(&mirror)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GCM_INTERACTIVE", "Never")
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+            apply_remote_git_config_policy(&mut clone, &empty_global_config);
+            if let Err(error) = run_git(clone, Duration::from_secs(180), "git clone --mirror") {
+                let _ = fs::remove_dir_all(&mirror);
+                return Err(error);
+            }
+            touch_mirror_fetch_stamp(&mirror);
+        } else if mirror_needs_refresh(&mirror) {
+            let mut update = Command::new("git");
+            update
+                .current_dir(&mirror)
+                .arg("-c")
+                .arg(format!("core.hooksPath={}", git_config_path(&empty_hooks)))
+                .arg("-c")
+                .arg("core.fsmonitor=false")
+                .args(["remote", "update", "--prune"])
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GCM_INTERACTIVE", "Never")
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+            apply_remote_git_config_policy(&mut update, &empty_global_config);
+            if let Err(error) = run_git(update, Duration::from_secs(180), "git remote update") {
+                // Offline use remains possible when a prior successful mirror exists.
+                tracing::warn!(
+                    "no se pudo actualizar la caché Git; se utilizará la última copia: {error}"
+                );
+            } else {
+                touch_mirror_fetch_stamp(&mirror);
+            }
+        }
+
+        let target = temporary.path().join("checkout");
+        let mut checkout_clone = isolated_git_command(&empty_hooks, &empty_global_config);
+        checkout_clone
+            .args([
+                "clone",
+                "--shared",
+                "--dissociate",
+                "--no-checkout",
+                "--no-tags",
+                "--no-recurse-submodules",
+            ])
+            .arg("--template")
+            .arg(&empty_template)
+            .arg("--")
+            .arg(&mirror)
+            .arg(&target);
+        run_git(
+            checkout_clone,
+            Duration::from_secs(60),
+            "git clone desde caché",
+        )?;
+
+        // If a specific revision was requested, fetch it from the local mirror while
+        // still holding the mirror lock so a concurrent `remote update --prune` cannot race.
+        if let Some(rev) = revision.as_deref() {
+            let mut fetch = isolated_git_command(&empty_hooks, &empty_global_config);
+            fetch
+                .current_dir(&target)
+                .args(["fetch", "--no-tags", "origin", "--", rev]);
+            run_git(fetch, Duration::from_secs(90), "git fetch de la referencia")?;
+        }
+        Ok(target)
+    })();
+
+    let _ = FileExt::unlock(&lock);
+    let target = result?;
+
+    // Record access for LRU eviction and keep the just-used mirror while trimming.
+    touch_mirror_use_stamp(&mirror);
+    let _ = enforce_cache_quota_in(&cache_root, git_cache_quota_bytes(), Some(&mirror));
+
+    let checkout_ref = if revision.is_some() {
+        "FETCH_HEAD"
+    } else {
+        "HEAD"
+    };
+    let mut checkout = isolated_git_command(&empty_hooks, &empty_global_config);
+    checkout
+        .current_dir(&target)
+        .args(["checkout", "--detach", checkout_ref]);
+    run_git(checkout, Duration::from_secs(60), "git checkout")?;
+
+    let (commit, branch) = git_metadata(&target);
+    Ok(ResolvedRepository {
+        name: extract_repo_name_from_url(url),
+        path: target,
+        source_label: url.to_owned(),
+        revision,
+        commit,
+        branch,
+        _temporary: Some(temporary),
+    })
+}
+
+fn extract_repo_name_from_url(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    let without_git = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+    let candidate = without_git
+        .rsplit(['/', ':'])
+        .next()
+        .filter(|segment| !segment.is_empty())
+        .unwrap_or("repository");
+    candidate.to_owned()
+}
+
+fn isolated_git_command(empty_hooks: &Path, empty_global_config: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    // A remote .gitattributes must not activate user/system clean/smudge filters, hooks, or fsmonitor.
+    cmd.arg("-c")
+        .arg(format!("core.hooksPath={}", git_config_path(empty_hooks)))
+        .arg("-c")
+        .arg("core.fsmonitor=false")
+        .env("GIT_CONFIG_GLOBAL", empty_global_config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "Never")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+fn git_config_path(path: &Path) -> String {
+    // Git config paths use forward slashes reliably on Windows as well as Unix.
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn apply_remote_git_config_policy(command: &mut Command, empty_global_config: &Path) {
+    // Global/system Git config can rewrite a checked public URL to file:// or a private
+    // endpoint via url.*.insteadOf. Disable it for network operations by default. Operators
+    // who explicitly trust their Git config (for example, to use Git Credential Manager)
+    // can opt in with REPOCONTEXT_TRUST_GIT_CONFIG=1.
+    if std::env::var("REPOCONTEXT_TRUST_GIT_CONFIG").as_deref() == Ok("1") {
+        return;
+    }
+    command
+        .env("GIT_CONFIG_GLOBAL", empty_global_config)
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+}
+
+/// Drain `stderr` completely while retaining only the first `limit` bytes.
+///
+/// Reading to EOF is required: closing the pipe early makes a verbose Git process fail
+/// with `EPIPE` even when the command itself would have succeeded.
+fn drain_stderr<R: Read>(mut stream: Option<R>, limit: usize) -> Vec<u8> {
+    let mut retained = Vec::new();
+    if let Some(stream) = stream.as_mut() {
+        let mut chunk = [0_u8; 8192];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    let remaining = limit.saturating_sub(retained.len());
+                    retained.extend_from_slice(&chunk[..count.min(remaining)]);
+                }
+            }
+        }
+    }
+    retained
+}
+
+fn run_git(mut command: Command, timeout: Duration, action: &str) -> Result<()> {
+    let mut child = command
+        .spawn()
+        .map_err(|e| Error::Git(format!("no se pudo iniciar Git ({action}): {e}")))?;
+    // Drain stderr concurrently and cap only what we retain, not what we read. Without
+    // draining, verbose clones can fill the OS pipe and deadlock before the timeout.
+    let stderr = child.stderr.take();
+    let stderr_reader = thread::spawn(move || drain_stderr(stderr, 64 * 1024));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_reader.join();
+                return Err(Error::Git(format!(
+                    "{action} excedió el timeout de {} segundos",
+                    timeout.as_secs()
+                )));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_reader.join();
+                return Err(Error::Git(format!("{action}: {error}")));
+            }
+        }
+    };
+    let stderr = stderr_reader.join().unwrap_or_default();
+    if !status.success() {
+        let detail = String::from_utf8_lossy(&stderr);
+        let sanitized = detail.lines().take(8).collect::<Vec<_>>().join(" ");
+        return Err(Error::Git(format!(
+            "{action} terminó con {status}: {sanitized}"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn run_git_stdout(path: &Path, args: &[&str], timeout: Duration) -> Option<String> {
+    let mut child = Command::new("git")
+        .current_dir(path)
+        .args(["-c", "core.fsmonitor=false"])
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "Never")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take();
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(stream) = stdout {
+            let _ = stream.take(4096).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return None;
+            }
+        }
+    };
+    let buf = reader.join().ok()?;
+    if !status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&buf).trim().to_owned();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+fn git_metadata(path: &Path) -> (Option<String>, Option<String>) {
+    let timeout = Duration::from_secs(5);
+    let commit = run_git_stdout(path, &["rev-parse", "HEAD"], timeout);
+    let branch = run_git_stdout(path, &["branch", "--show-current"], timeout);
+    (commit, branch)
+}
+
+fn remote_cache_ttl() -> Duration {
+    match std::env::var("REPOCONTEXT_REMOTE_CACHE_TTL_SECS") {
+        Ok(raw) => raw
+            .trim()
+            .parse::<u64>()
+            .map(Duration::from_secs)
+            .unwrap_or_else(|_| Duration::from_secs(60)),
+        Err(_) => Duration::from_secs(60),
+    }
+}
+
+fn mirror_needs_refresh(mirror: &Path) -> bool {
+    let ttl = remote_cache_ttl();
+    if ttl.is_zero() {
+        return true;
+    }
+    let stamp = mirror.with_extension("fetched");
+    let Ok(meta) = fs::metadata(&stamp) else {
+        return true;
+    };
+    let Ok(modified) = meta.modified() else {
+        return true;
+    };
+    modified.elapsed().unwrap_or(ttl) >= ttl
+}
+
+fn touch_mirror_fetch_stamp(mirror: &Path) {
+    let stamp = mirror.with_extension("fetched");
+    let _ = fs::write(stamp, b"1");
+}
+
+fn touch_mirror_use_stamp(mirror: &Path) {
+    let stamp = mirror.with_extension("used");
+    let _ = fs::write(stamp, b"1");
+}
+
+/// Retain at most `limit` bytes from `stream`, flagging `exceeded` as soon as the
+/// source produces more. The stream is still drained to EOF so the child process
+/// never blocks on a full pipe (or dies with `EPIPE`) before it is terminated.
+fn read_stdout_capped<R: Read>(mut stream: R, limit: usize, exceeded: &AtomicBool) -> Vec<u8> {
+    let mut retained = Vec::new();
+    let mut chunk = [0_u8; 16 * 1024];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                let remaining = limit.saturating_sub(retained.len());
+                if count > remaining {
+                    exceeded.store(true, Ordering::Relaxed);
+                    retained.extend_from_slice(&chunk[..remaining]);
+                } else {
+                    retained.extend_from_slice(&chunk[..count]);
+                }
+            }
+        }
+    }
+    retained
+}
+
+pub(super) struct BoundedGitOutput {
+    pub(super) bytes: Vec<u8>,
+    pub(super) truncated: bool,
+}
+
+/// Run Git and retain at most `limit` bytes of `stdout`.
+///
+/// If the command produces more than `limit`, the child is killed and the result is
+/// reported as truncated instead of growing memory with the whole output. Commands
+/// that fail before exceeding the limit still return an error, as before.
+pub(super) fn run_git_stdout_bounded(
+    path: &Path,
+    args: &[&str],
+    timeout: Duration,
+    limit: usize,
+) -> Result<BoundedGitOutput> {
+    let mut child = Command::new("git")
+        .current_dir(path)
+        .args(["-c", "core.fsmonitor=false"])
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "Never")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| Error::Git(format!("no se pudo iniciar Git: {e}")))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let exceeded = Arc::new(AtomicBool::new(false));
+    let exceeded_reader = Arc::clone(&exceeded);
+    let stdout_reader = thread::spawn(move || match stdout {
+        Some(stream) => read_stdout_capped(stream, limit, &exceeded_reader),
+        None => Vec::new(),
+    });
+    let stderr_reader = thread::spawn(move || drain_stderr(stderr, 64 * 1024));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if exceeded.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let bytes = stdout_reader.join().unwrap_or_default();
+            let _ = stderr_reader.join();
+            return Ok(BoundedGitOutput {
+                bytes,
+                truncated: true,
+            });
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(Error::Git(format!(
+                    "Git excedió el timeout de {} segundos",
+                    timeout.as_secs()
+                )));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(Error::Git(format!("{error}")));
+            }
+        }
+    };
+    let bytes = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    let truncated = exceeded.load(Ordering::Relaxed);
+    if !status.success() && !truncated {
+        let detail = String::from_utf8_lossy(&stderr);
+        let sanitized = detail.lines().take(4).collect::<Vec<_>>().join(" ");
+        return Err(Error::Git(format!(
+            "Git terminó con {status}: {sanitized} (comando: git {})",
+            args.join(" ")
+        )));
+    }
+    Ok(BoundedGitOutput { bytes, truncated })
+}
+
+/// Defense in depth for MCP/CLI remote fetches: block obvious SSRF targets by default.
+/// Private/self-hosted Git servers can be explicitly allow-listed with
+/// REPOCONTEXT_ALLOWED_REMOTE_HOSTS=git.internal.example,10.0.0.12.
+fn validate_remote_destination(value: &str) -> Result<()> {
+    let (host_label, parsed_ip, port) = if is_scp_git_url(value) {
+        let (_, rest) = value
+            .split_once('@')
+            .ok_or_else(|| Error::InvalidRemote("SCP URL inválida".into()))?;
+        let (host, _) = rest
+            .split_once(':')
+            .ok_or_else(|| Error::InvalidRemote("SCP URL inválida".into()))?;
+        let lower = host.to_ascii_lowercase();
+        let ip = lower
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .ok();
+        (lower, ip, 22)
+    } else {
+        let parsed = Url::parse(value).map_err(|e| Error::InvalidRemote(e.to_string()))?;
+        let port = parsed
+            .port_or_known_default()
+            .unwrap_or(if parsed.scheme() == "ssh" { 22 } else { 443 });
+        match parsed.host() {
+            Some(Host::Ipv4(ip)) => (ip.to_string(), Some(IpAddr::V4(ip)), port),
+            Some(Host::Ipv6(ip)) => (ip.to_string(), Some(IpAddr::V6(ip)), port),
+            Some(Host::Domain(domain)) => (domain.to_ascii_lowercase(), None, port),
+            None => return Err(Error::InvalidRemote("host remoto ausente".into())),
+        }
+    };
+
+    let allowlist = std::env::var("REPOCONTEXT_ALLOWED_REMOTE_HOSTS").unwrap_or_default();
+    if allowlist.split(',').map(str::trim).any(|allowed| {
+        if allowed.is_empty() {
+            return false;
+        }
+        let normalized = allowed.trim_start_matches('[').trim_end_matches(']');
+        normalized.eq_ignore_ascii_case(&host_label)
+    }) {
+        return Ok(());
+    }
+
+    if let Some(ip) = parsed_ip {
+        if !is_public_ip(ip) {
+            return Err(Error::InvalidRemote(format!(
+                "dirección IP privada o reservada bloqueada: {ip}; autorícela explícitamente con REPOCONTEXT_ALLOWED_REMOTE_HOSTS si es un Git privado legítimo"
+            )));
+        }
+        return Ok(());
+    }
+
+    if host_label == "localhost"
+        || host_label.ends_with(".localhost")
+        || host_label.ends_with(".local")
+        || host_label.ends_with(".internal")
+        || host_label.ends_with(".test")
+        || host_label.ends_with(".invalid")
+    {
+        return Err(Error::InvalidRemote(format!(
+            "host local/interno bloqueado por defecto: {host_label}; autorícelo con REPOCONTEXT_ALLOWED_REMOTE_HOSTS"
+        )));
+    }
+
+    let addresses = (host_label.as_str(), port).to_socket_addrs().map_err(|e| {
+        Error::InvalidRemote(format!(
+            "no se pudo resolver el host remoto {host_label}: {e}"
+        ))
+    })?;
+    let mut found = false;
+    for address in addresses {
+        found = true;
+        if !is_public_ip(address.ip()) {
+            return Err(Error::InvalidRemote(format!(
+                "el host {host_label} resuelve a una dirección privada o reservada ({}); autorícelo explícitamente si corresponde",
+                address.ip()
+            )));
+        }
+    }
+    if !found {
+        return Err(Error::InvalidRemote(format!(
+            "el host remoto {host_label} no resolvió direcciones"
+        )));
+    }
+    Ok(())
+}
+
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => is_public_ipv4(ip),
+        IpAddr::V6(ip) => is_public_ipv6(ip),
+    }
+}
+
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || a == 0
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 0 && c == 2)
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+        || a >= 224)
+}
+
+fn is_public_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(mapped) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(mapped);
+    }
+    let s = ip.segments();
+    // IPv4-compatible deprecated range (::/96)
+    if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
+        return false;
+    }
+    // Only allow global unicast (2000::/3) excluding special/reserved sub-ranges:
+    // - 2001:0000::/32 (Teredo)
+    // - 2001:0002::/48 (Benchmarking)
+    // - 2001:0db8::/32 (Documentation)
+    // - 2002::/16 (6to4 — can embed private IPv4)
+    let is_global_unicast = (s[0] & 0xe000) == 0x2000;
+    if !is_global_unicast {
+        return false;
+    }
+    if (s[0] == 0x2001 && (s[1] == 0x0000 || s[1] == 0x0db8))
+        || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0x0000)
+        || s[0] == 0x2002
+    {
+        return false;
+    }
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_unique_local()
+        || ip.is_unicast_link_local())
+}
+
+fn validate_revision(revision: &str) -> Result<()> {
+    if revision.is_empty()
+        || revision.len() > 256
+        || revision.starts_with('-')
+        || revision.ends_with('/')
+        || revision.starts_with('/')
+        || revision.contains("//")
+        || revision.split('/').any(|part| part == "." || part == "..")
+        || !revision
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._/-".contains(&byte))
+    {
+        return Err(Error::InvalidRemote("referencia Git inválida".into()));
+    }
+    Ok(())
+}
+
+fn is_scp_git_url(value: &str) -> bool {
+    let Some((user, rest)) = value.split_once('@') else {
+        return false;
+    };
+    !user.is_empty()
+        && !user.starts_with('-')
+        && user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !rest.contains("://")
+        && rest.contains(':')
+        && !value.contains(' ')
+}
+
+/// Detects Git remote helper syntax such as `ext::sh -c id`, `fd::...`, `hg::...`
+/// without falsely rejecting local paths (including Windows drive letters like `C:\...`).
+fn is_git_remote_helper_url(value: &str) -> bool {
+    let Some((scheme, _rest)) = value.split_once("::") else {
+        return false;
+    };
+    !scheme.is_empty()
+        && !scheme.contains('/')
+        && !scheme.contains('\\')
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.' | b'_'))
+}
+
+fn validate_remote_url(value: &str) -> Result<()> {
+    if value.len() > 2048 || value.chars().any(|c| c.is_control() || c == '\0') {
+        return Err(Error::InvalidRemote(
+            "URL excesiva o contiene caracteres de control".into(),
+        ));
+    }
+    if is_scp_git_url(value) {
+        let (_, rest) = value
+            .split_once('@')
+            .ok_or_else(|| Error::InvalidRemote("SCP URL inválida".into()))?;
+        let (host, path) = rest
+            .split_once(':')
+            .ok_or_else(|| Error::InvalidRemote("SCP URL inválida".into()))?;
+        if host.is_empty()
+            || path.is_empty()
+            || host.starts_with('-')
+            || path.starts_with('-')
+            || path.contains("..")
+        {
+            return Err(Error::InvalidRemote("SCP URL no válida".into()));
+        }
+        return Ok(());
+    }
+    let parsed = Url::parse(value).map_err(|e| Error::InvalidRemote(e.to_string()))?;
+    if !matches!(parsed.scheme(), "https" | "ssh")
+        || parsed.host_str().is_none()
+        || !parsed.password().unwrap_or_default().is_empty()
+        || (parsed.scheme() == "https" && !parsed.username().is_empty())
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(Error::InvalidRemote(
+            "URL remota no permitida; use HTTPS o SSH sin contraseña embebida".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drain_stderr_reads_to_eof_and_retains_only_the_limit() {
+        struct CountingReader {
+            remaining: usize,
+            consumed: usize,
+        }
+
+        impl Read for CountingReader {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                let count = buffer.len().min(self.remaining);
+                self.remaining -= count;
+                self.consumed += count;
+                buffer[..count].fill(b'e');
+                Ok(count)
+            }
+        }
+
+        let limit = 64 * 1024;
+        let mut reader = CountingReader {
+            remaining: 3 * 1024 * 1024,
+            consumed: 0,
+        };
+        let retained = drain_stderr(Some(&mut reader), limit);
+        assert_eq!(retained.len(), limit, "retained bytes must be capped");
+        assert_eq!(
+            reader.consumed,
+            3 * 1024 * 1024,
+            "drain_stderr must read to EOF; stopping at the cap closes the pipe and causes EPIPE"
+        );
+    }
+
+    #[test]
+    fn drain_stderr_without_a_stream_returns_nothing() {
+        assert!(drain_stderr(None::<std::io::Empty>, 64 * 1024).is_empty());
+    }
+
+    #[test]
+    fn read_stdout_capped_retains_limit_and_flags_excess() {
+        struct Endless {
+            remaining: usize,
+        }
+
+        impl Read for Endless {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                let count = buffer.len().min(self.remaining);
+                self.remaining -= count;
+                buffer[..count].fill(b'x');
+                Ok(count)
+            }
+        }
+
+        let exceeded = AtomicBool::new(false);
+        let retained = read_stdout_capped(
+            Endless {
+                remaining: 10 * 1024 * 1024,
+            },
+            1024,
+            &exceeded,
+        );
+        assert_eq!(retained.len(), 1024);
+        assert!(exceeded.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn read_stdout_capped_keeps_small_output_without_truncation() {
+        let exceeded = AtomicBool::new(false);
+        let retained = read_stdout_capped(std::io::Cursor::new(b"small".to_vec()), 1024, &exceeded);
+        assert_eq!(retained, b"small");
+        assert!(!exceeded.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn local_source_rejects_ref_with_actionable_message() {
+        let error = RepoSource::parse("./repo", Some("main".to_owned())).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("repositorios remotos"), "{message}");
+        assert!(message.contains("--changed-since"), "{message}");
+        assert!(!message.contains("origen remoto no permitido"), "{message}");
+    }
+
+    #[test]
+    fn local_path_is_recognized() {
+        assert!(matches!(
+            RepoSource::parse("./repo", None).unwrap(),
+            RepoSource::Local(_)
+        ));
+        assert!(matches!(
+            RepoSource::parse(r"C:\Projects\repo", None).unwrap(),
+            RepoSource::Local(_)
+        ));
+    }
+
+    #[test]
+    fn https_is_allowed() {
+        assert!(RepoSource::parse("https://github.com/org/repo.git", None).is_ok());
+    }
+
+    #[test]
+    fn dangerous_protocols_are_rejected() {
+        assert!(RepoSource::parse("file:///etc/passwd", None).is_err());
+        assert!(RepoSource::parse("git://example.com/repo.git", None).is_err());
+        assert!(RepoSource::parse("ext::sh -c id", None).is_err());
+        assert!(RepoSource::parse("fd::17/foo", None).is_err());
+    }
+
+    #[test]
+    fn private_destination_is_blocked_unless_allowlisted() {
+        assert!(!is_public_ip("127.0.0.1".parse().unwrap()));
+        assert!(!is_public_ip("10.1.2.3".parse().unwrap()));
+        assert!(is_public_ip("8.8.8.8".parse().unwrap()));
+        assert!(!is_public_ip("::1".parse().unwrap()));
+        assert!(!is_public_ip("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!is_public_ip("fe80::1".parse().unwrap()));
+        assert!(!is_public_ip("fc00::1".parse().unwrap()));
+        assert!(!is_public_ip("64:ff9b::1".parse().unwrap()));
+        assert!(!is_public_ip("2001:db8::1".parse().unwrap()));
+        assert!(!is_public_ip("2002:7f00:0001::1".parse().unwrap()));
+        assert!(is_public_ip("2606:4700:4700::1111".parse().unwrap()));
+    }
+
+    #[test]
+    fn ipv6_loopback_literal_url_is_blocked() {
+        assert!(validate_remote_destination("https://[::1]/org/repo.git").is_err());
+        assert!(validate_remote_destination("https://[fe80::1]/org/repo.git").is_err());
+        assert!(validate_remote_destination("https://127.0.0.1/org/repo.git").is_err());
+    }
+
+    #[test]
+    fn extracts_repo_name_from_remote_urls() {
+        assert_eq!(
+            extract_repo_name_from_url("https://github.com/org/repocontext.git"),
+            "repocontext"
+        );
+        assert_eq!(
+            extract_repo_name_from_url("git@github.com:empresa/mi-app.git"),
+            "mi-app"
+        );
+        assert_eq!(
+            extract_repo_name_from_url("https://github.com/org/demo/"),
+            "demo"
+        );
+    }
+
+    #[test]
+    fn invalid_git_revisions_are_rejected() {
+        assert!(validate_revision("main").is_ok());
+        assert!(validate_revision("release/2026.12").is_ok());
+        assert!(validate_revision("--upload-pack").is_err());
+        assert!(validate_revision("refs//heads/main").is_err());
+        assert!(validate_revision("../outside").is_err());
+    }
+
+    #[test]
+    fn password_in_url_is_rejected() {
+        assert!(RepoSource::parse("https://user:secret@example.com/a.git", None).is_err());
+    }
+
+    #[test]
+    fn check_git_available_runs_without_panic() {
+        // Just ensure the function runs without panicking (git is available in CI).
+        let result = check_git_available();
+        // We don't assert on the result because git might not be in PATH in some test envs,
+        // but the function should not panic.
+        let _ = result;
+    }
+}
