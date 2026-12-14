@@ -72,6 +72,15 @@ fn resolve_bpe_kind(model_or_tokenizer: &str) -> Option<BpeKind> {
         Some(BpeKind::P50kBase)
     } else if model == "r50k_base" || model == "gpt2" || model == "davinci" {
         Some(BpeKind::R50kBase)
+    } else if model.starts_with("gemini") {
+        // Google Gemini models use heuristic tokenization
+        None
+    } else if model.starts_with("llama") || model.starts_with("llama-") {
+        // Meta Llama models use heuristic tokenization
+        None
+    } else if model.starts_with("qwen") || model.starts_with("qwen-") {
+        // Alibaba Qwen models use heuristic tokenization
+        None
     } else {
         None
     }
@@ -117,5 +126,21 @@ mod tests {
         let counter = TokenCounter::for_model("qwen3:14b");
         assert!(counter.count("hola mundo") > 0);
         assert_eq!(counter.count(""), 0);
+    }
+
+    #[test]
+    fn gemini_llama_qwen_use_heuristic_tokenizer() {
+        // These models don't have exact BPE profiles in tiktoken-rs
+        assert!(!is_exact_tokenizer("gemini-1.5-pro"));
+        assert!(!is_exact_tokenizer("gemini-1.5-flash"));
+        assert!(!is_exact_tokenizer("llama-3.1-70b"));
+        assert!(!is_exact_tokenizer("llama-3.1-8b"));
+        assert!(!is_exact_tokenizer("qwen2.5-72b"));
+        assert!(!is_exact_tokenizer("qwen2.5-7b"));
+
+        // But they should still produce non-zero counts via heuristic
+        assert!(TokenCounter::for_model("gemini-1.5-pro").count("test") > 0);
+        assert!(TokenCounter::for_model("llama-3.1-70b").count("test") > 0);
+        assert!(TokenCounter::for_model("qwen2.5-72b").count("test") > 0);
     }
 }
