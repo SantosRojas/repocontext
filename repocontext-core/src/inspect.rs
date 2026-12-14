@@ -40,6 +40,7 @@ struct LoadedFile {
     lines: usize,
     redacted: bool,
     language: String,
+    lfs_pointer: bool,
 }
 
 enum PrepareOutcome {
@@ -222,6 +223,13 @@ fn prepare_repository(
         ..PackReport::default()
     };
     report.warnings.extend(walk_warnings.into_iter().take(128));
+    if root.join(".gitmodules").is_file() {
+        push_report_warning(
+            &mut report,
+            "se detectó .gitmodules; los contenidos de submódulos no se expanden (se requiere clonarlos por separado)"
+                .into(),
+        );
+    }
     for path in sensitive_files {
         report.omitted_files += 1;
         push_omitted(
@@ -307,7 +315,18 @@ fn prepare_repository(
     let mut loaded = Vec::with_capacity(outcomes.len());
     for outcome in outcomes {
         match outcome {
-            PrepareOutcome::Loaded(file) => loaded.push(file),
+            PrepareOutcome::Loaded(file) => {
+                if file.lfs_pointer {
+                    push_report_warning(
+                        &mut report,
+                        format!(
+                            "{} es un puntero LFS; el contenido real no se descargó ni se incluye en el contexto",
+                            file.discovered.relative
+                        ),
+                    );
+                }
+                loaded.push(file);
+            }
             PrepareOutcome::Oversized(path) => {
                 report.oversized_files += 1;
                 report.omitted_files += 1;
@@ -1710,6 +1729,7 @@ fn read_and_prepare(
         Ok(text) => text,
         Err(_) => return PrepareOutcome::InvalidUtf8(file.relative.clone()),
     };
+    let lfs_pointer = is_lfs_pointer(&text);
     let (mut content, redacted) = if config.redact_secrets {
         let (cow, changed) = secret_scanner.redact(&text);
         if changed {
@@ -1732,7 +1752,25 @@ fn read_and_prepare(
         lines,
         redacted,
         language: language_from_path(&canonical),
+        lfs_pointer,
     })
+}
+
+/// A Git LFS working-tree placeholder (`.gitattributes` filter output), not the real file.
+/// Keeping it in the context is cheap and honest, but the report must say it was not fetched.
+fn is_lfs_pointer(text: &str) -> bool {
+    let mut lines = text.lines();
+    let Some(spec) = lines.next() else {
+        return false;
+    };
+    let spec = spec.trim_start_matches('\u{feff}');
+    let Some(oid) = lines.next() else {
+        return false;
+    };
+    matches!(
+        spec,
+        "version https://git-lfs.github.com/spec/v1" | "version https://hawser.github.com/spec/v1"
+    ) && oid.trim_start().starts_with("oid sha256:")
 }
 
 fn is_binary(bytes: &[u8]) -> bool {
@@ -2022,6 +2060,58 @@ mod tests {
         assert!(result.content.contains("[REDACTED:SECRET]"));
         assert!(!result.content.contains("do-not-leak-this-secret"));
         assert!(!result.content.contains("supersecret"));
+    }
+
+    #[test]
+    fn pack_warns_about_submodules_and_lfs_pointers() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join(".gitmodules"),
+            "[submodule \"vendor\"]\n\tpath = vendor\n\turl = https://example.com/vendor.git\n",
+        )
+        .unwrap();
+        fs::write(
+            temp.path().join("model.bin"),
+            "version https://git-lfs.github.com/spec/v1\noid sha256:0123456789abcdef\nsize 42\n",
+        )
+        .unwrap();
+        let result =
+            pack_repository(temp.path().to_str().unwrap(), None, PackConfig::default()).unwrap();
+        assert!(
+            result
+                .report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("submódulos")),
+            "warnings: {:?}",
+            result.report.warnings
+        );
+        assert!(
+            result
+                .report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("puntero LFS") && warning.contains("model.bin")),
+            "warnings: {:?}",
+            result.report.warnings
+        );
+    }
+
+    #[test]
+    fn lfs_pointer_detection_requires_the_spec_header_and_oid() {
+        assert!(is_lfs_pointer(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 1\n"
+        ));
+        assert!(is_lfs_pointer(
+            "\u{feff}version https://hawser.github.com/spec/v1\noid sha256:abc\nsize 1\n"
+        ));
+        assert!(!is_lfs_pointer(
+            "version https://example.com/spec/v1\noid sha256:abc\n"
+        ));
+        assert!(!is_lfs_pointer(
+            "version https://git-lfs.github.com/spec/v1\nsize 1\n"
+        ));
+        assert!(!is_lfs_pointer("regular file\n"));
     }
 
     #[test]

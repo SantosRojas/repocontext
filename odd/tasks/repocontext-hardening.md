@@ -455,8 +455,10 @@ versionándola explícitamente.
     `struct`, `extension`, `object`), y las firmas con cuerpo de expresión (`def f(): Int = x`) se
     recortan para no dejar el `=` colgando. `node_body` reconoce `function_body` y
     `enum_class_body`. Tests por lenguaje: `ruby_outline_*`, `bash_outline_*`, `kotlin_outline_*`,
-    `swift_outline_*`, `scala_outline_*`. Quedan la detección de `.gitmodules`/LFS y los perfiles de
-    tokenizer.
+    `swift_outline_*`, `scala_outline_*`. También se detectan `.gitmodules` y punteros LFS durante
+    `pack`/`audit` y se advierten en `report.warnings` (`pack_warns_about_submodules_and_lfs_pointers`,
+    `lfs_pointer_detection_requires_the_spec_header_and_oid`). Queda pendiente el opt-in de LFS y los
+    perfiles de tokenizer.
 
 - [ ] **F2-05 · A9 + A7 + A8 + A4 · Release, dependencias y errores**
   - Archivos: `Cargo.toml`, `deny.toml`, `error.rs`, `CHANGELOG.md`, workflow de release.
@@ -571,8 +573,9 @@ API compatible o versionada; CI verde en la matriz.
 - **2026-12-14:** F2-04 parcial (gramáticas). Ruby, Bash, Kotlin, Swift y Scala usan Tree-sitter con
   `kind` correcto por palabra clave en Kotlin/Swift, `assignment` solo para Ruby y firmas sin `=`
   de cuerpo de expresión. Docs (`README`, `LIMITATIONS`, `CHANGELOG`) actualizados a 16 lenguajes.
-  `cargo test --workspace` 117/117, `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes.
-  Estado: 20/25 tareas; F2-04 sigue parcial (faltan `.gitmodules`/LFS y tokenizers).
+  También se detectan `.gitmodules` y punteros LFS y se advierten en `report.warnings`.
+  `cargo test --workspace` 119/119, `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes.
+  Estado: 20/25 tareas; F2-04 sigue parcial (faltan opt-in de LFS y tokenizers).
 
 ---
 
