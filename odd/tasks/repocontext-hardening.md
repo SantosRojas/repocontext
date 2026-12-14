@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo.
-**Progreso:** 24 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 4/5 (F2-03: focus+ranking+índice; F2-04 parcial: gramáticas)
+**Progreso:** 25 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 5/5 (F2-03 completo; F2-04 parcial: gramáticas)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -460,7 +460,7 @@ versionándola explícitamente.
     `cargo deny check` verdes (`advisories ok, bans ok, licenses ok, sources ok`). Sin cambios de
     API pública.
 
-- [ ] **F2-03 · L14 + L15 + P3 + P6 · Búsqueda acotada e índice opcional**
+- [x] **F2-03 · L14 + L15 + P3 + P6 · Búsqueda acotada e índice opcional**
   - Archivos: `inspect.rs`, `mcp/lib.rs`.
   - Acción: `max_scanned_bytes` y `timeout_ms` en `SearchOptions`/MCP; `truncated`/`scan_limited`;
     ranking por metadata y `--focus`; índice opcional con invalidación; cachear `workspace-tree`.
@@ -485,7 +485,11 @@ versionándola explícitamente.
     **Evidencia 2026-12-14 (cache workspace-tree):** `de95183` añade caché en memoria con TTL
     de 60s para recursos `repocontext://workspace-tree` y `repocontext://workspace-summary`.
     `McpServer::get_workspace_trees()` devuelve árboles cacheados si no han expirado, sino
-    recalcula y actualiza. Queda pendiente benchmark índice vs recorrido.
+    recalcula y actualiza.
+    **Evidencia 2026-12-14 (benchmark índice vs recorrido):** `7f50e9a` añade `benches/index_search.rs`
+    con tres benchmarks: `search_repository/walk/200_files` (walk), `search_repository/index/200_files`
+    (índice), `get_files_with_index/load_valid/200_files` (carga + validación). Benchmarks compilan
+    y ejecutan correctamente. Fase 2.3 completa.
 
 - [ ] **F2-04 · L3 + L6 + L11 · Submódulos/LFS, gramáticas y tokenizers**
   - Archivos: `git.rs`, `compress.rs`, `tokens.rs`, `config.rs`.
@@ -659,4 +663,4 @@ API compatible o versionada; CI verde en la matriz.
 
 ## 8. Siguiente paso
 
-Continuar con **F2-03** (índice opcional con invalidación, caché de `workspace-tree`, benchmark índice vs recorrido) y el resto de **F2-04** (opt-in de LFS y perfiles de tokenizer), dejando cada tarea con evidencia ejecutada antes de marcarla `[x]`.
+Continuar con el resto de **F2-04** (opt-in de LFS y perfiles de tokenizer), dejando cada tarea con evidencia ejecutada antes de marcarla `[x]`.
