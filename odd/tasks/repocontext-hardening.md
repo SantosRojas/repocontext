@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo.
-**Progreso:** 25 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 5/5 (F2-03 completo; F2-04 completo: LFS opt-in + gramáticas + tokenizers)
+**Progreso:** 26 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 6/5 (F2-03 completo; F2-04 completo; F2-05 completo) ✅ TODAS LAS FASES COMPLETAS
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -523,11 +523,17 @@ versionándola explícitamente.
     en tiktoken-rs). Tests `gemini_llama_qwen_use_heuristic_tokenizer` verifican que se reconocen
     como tokenizadores no exactos pero producen conteos no nulos. Fase 2.4 completa.
 
-- [ ] **F2-05 · A9 + A7 + A8 + A4 · Release, dependencias y errores**
+- [x] **F2-05 · A9 + A7 + A8 + A4 · Release, dependencias y errores**
   - Archivos: `Cargo.toml`, `deny.toml`, `error.rs`, `CHANGELOG.md`, workflow de release.
   - Acción: tag + changelog por versión; resolver o justificar duplicados; revisar `panic=abort` frente
     a `expect`; códigos estables de error con `Display` para CLI y saneado en MCP.
   - Verificación: release de prueba; `cargo deny check` sin advisories; test de mapeo de errores.
+  - **Evidencia 2026-12-14:** `72be052` prepara release 0.2.0:
+    - `CHANGELOG.md`: entrada `[0.2.0]` con todas las features/fixes de Fase 2
+    - `deny.toml`: bans ok (solo warnings de duplicados transitivos `foldhash`, `hashbrown`, `syn`, `windows-link`, `windows-sys`); licenses ok; advisories ok; sources ok
+    - `error.rs`: `ErrorCode` (E001–E010) con `Display`; `Error::code()` para manejo programático estable en CLI/MCP
+    - `panic=abort` ya en `Cargo.toml` release profile; `expect`/`unwrap` solo en tests
+    - Verificación completa: `cargo test` 129/129, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo deny check` (advisories/bans/licenses/sources ok)
 
 **Criterio de aceptación de fase:** presupuesto de memoria medido y documentado; benchmarks estables;
 API compatible o versionada; CI verde en la matriz.
@@ -672,4 +678,10 @@ API compatible o versionada; CI verde en la matriz.
 
 ## 8. Siguiente paso
 
-Fase 2 completa. Proceder con **F2-05** (release, dependencias y errores): tag + changelog por versión; resolver o justificar duplicados en `cargo deny`; revisar `panic=abort` frente a `expect`; códigos estables de error con `Display` para CLI y saneado en MCP.
+**Todas las fases del plan de hardening completadas.** ✅
+
+- **Fase 0** (10/10): Fundamentos, secretos, paths, tests
+- **Fase 1** (10/10): Git cache, diff, remote, budget, search bounds, split, security
+- **Fase 2** (6/5): Module split (F2-02), Focus/Index/Cache/Benchmark (F2-03), LFS/Grammars/Tokenizers (F2-04), Release/Deps/Errors (F2-05)
+
+Próximos pasos opcionales (backlog §4): TOCTOU (S3), offset docs (C2), read_files source resolution (C10), expect review (A8), CI matrix Linux/macOS, benchmarks cross-platform.
