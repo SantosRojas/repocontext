@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo.
-**Progreso:** 18 / 25 tareas · Fase 0: 10/10 · Fase 1: 8/10 · Fase 2: 0/5 (F2-04 parcial: PHP)
+**Progreso:** 20 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 0/5 (F2-04 parcial: PHP)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -386,11 +386,22 @@ comportamiento internos, con tests de caracterización antes.
     `.dist` y `read_filtered_file` omite la redacción de placeholders, mientras `.env` real sigue
     bloqueado. Tests y reproducción CLI verdes. El arranque sin Git no se simuló (solo el camino feliz).
 
-- [ ] **F1-10 · L12 + L17 + L18 · Presupuesto renderizado, renames y split**
+- [x] **F1-10 · L12 + L17 + L18 · Presupuesto renderizado, renames y split**
   - Archivos: `inspect.rs`, `format.rs`, `git.rs`, `main.rs`.
   - Acción: `max_rendered_tokens`/`--fail-over-budget`; `--find-renames` opt-in con orden estable;
     aviso de overhead de `--split-output` y opción de partir por tokens renderizados.
   - Verificación: tests de partición, de renames y de fallo por presupuesto.
+  - **Evidencia 2026-12-14:** `PackConfig`/`PackOverrides` incorporan `max_rendered_tokens`,
+    `fail_over_budget` y `find_renames`, con `validate_limits` y precedencia en `build_effective_config`.
+    `render_prepared` avisa o falla (`Error::LimitExceeded`) al superar el presupuesto renderizado.
+    `pack_repository_split_with_metric`/`SplitMetric::Rendered` mide cada parte ya renderizada, expone
+    `PackChunk::rendered_tokens` y avisa por partes que exceden el umbral. `changed_files_since_with_options`
+    delega `--find-renames`/`--no-renames` conservando el orden (`BTreeSet`). CLI: `--max-rendered-tokens`,
+    `--fail-over-budget`, `--find-renames`, `--split-by content|rendered`; MCP expone los mismos campos con
+    el techo del operador. Tests `pack_split_rendered_metric_bounds_rendered_chunks`,
+    `pack_warns_or_fails_when_rendered_budget_is_exceeded`,
+    `changed_since_with_opt_in_rename_detection_is_stable` y CLI `cli_split_by_rendered_and_fail_over_budget`
+    verdes.
 
 **Criterio de aceptación de fase:** memoria máxima medida en repo sintético; benchmark antes/después;
 CI obligatoria; determinismo sin regresiones.
@@ -525,6 +536,10 @@ API compatible o versionada; CI verde en la matriz.
 - **2026-12-14:** F1-08 cerrada. Cuota de caché Git con evicción LRU, sellos `.used`, `cache gc`,
   borrado y medición en un recorrido, y `cache info` con cuota. `cargo test --workspace` 105/105,
   `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes. Estado: 18/25 tareas; Fase 1 8/10.
+- **2026-12-14:** F1-10 cerrada. Presupuesto renderizado (`max_rendered_tokens`, `--fail-over-budget`),
+  `--find-renames` opt-in con orden estable y `--split-by rendered` con `rendered_tokens` por parte.
+  `cargo test --workspace` 109/109, `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes.
+  Estado: 20/25 tareas; Fase 1 10/10.
 
 ---
 
@@ -545,5 +560,5 @@ API compatible o versionada; CI verde en la matriz.
 
 ## 8. Siguiente paso
 
-Continuar con **F1-10** (presupuesto renderizado, renames y split), dejando cada tarea con evidencia
-ejecutada antes de marcarla `[x]`; después abrir la Fase 2.
+Continuar con la Fase 2, empezando por **F2-01** (render incremental/memoria), dejando cada tarea con
+evidencia ejecutada antes de marcarla `[x]`.

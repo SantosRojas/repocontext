@@ -25,6 +25,10 @@ pub struct PackConfig {
     pub mode: PackMode,
     pub format: OutputFormat,
     pub max_tokens: Option<usize>,
+    /// Optional budget for the fully rendered document (content plus tree and markup).
+    pub max_rendered_tokens: Option<usize>,
+    /// When true, exceeding `max_tokens`/`max_rendered_tokens` is an error instead of a warning.
+    pub fail_over_budget: bool,
     pub max_file_bytes: u64,
     pub max_total_bytes: u64,
     pub max_files: usize,
@@ -38,6 +42,8 @@ pub struct PackConfig {
     pub deterministic: bool,
     /// Only include files changed since this Git revision (local or remote checkout).
     pub changed_since: Option<String>,
+    /// Ask Git to detect renames in `--changed-since` (disabled by default).
+    pub find_renames: bool,
     /// Include lockfiles (Cargo.lock, package-lock.json, etc.). Excluded by default to save tokens.
     pub include_lockfiles: bool,
 }
@@ -48,6 +54,8 @@ impl Default for PackConfig {
             mode: PackMode::Full,
             format: OutputFormat::Xml,
             max_tokens: None,
+            max_rendered_tokens: None,
+            fail_over_budget: false,
             max_file_bytes: 1024 * 1024,
             max_total_bytes: 128 * 1024 * 1024,
             max_files: 20_000,
@@ -59,6 +67,7 @@ impl Default for PackConfig {
             model: "cl100k_base".to_owned(),
             deterministic: false,
             changed_since: None,
+            find_renames: false,
             include_lockfiles: false,
         }
     }
@@ -76,6 +85,8 @@ pub struct PackOverrides {
     pub mode: Option<PackMode>,
     pub format: Option<OutputFormat>,
     pub max_tokens: Option<usize>,
+    pub max_rendered_tokens: Option<usize>,
+    pub fail_over_budget: Option<bool>,
     pub max_file_bytes: Option<u64>,
     pub max_total_bytes: Option<u64>,
     pub max_files: Option<usize>,
@@ -87,6 +98,7 @@ pub struct PackOverrides {
     pub model: Option<String>,
     pub deterministic: Option<bool>,
     pub changed_since: Option<String>,
+    pub find_renames: Option<bool>,
     pub include_lockfiles: Option<bool>,
 }
 
@@ -158,8 +170,22 @@ pub struct PackChunk {
     pub content: String,
     pub included_files: usize,
     pub estimated_tokens: usize,
+    /// Actual token count of this rendered chunk (including tree and markup overhead).
+    #[serde(default)]
+    pub rendered_tokens: usize,
     pub total_bytes: u64,
     pub files: Vec<String>,
+}
+
+/// Metric used to decide chunk boundaries when splitting a pack.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SplitMetric {
+    /// Split by content tokens (fast; ignores tree/markup overhead).
+    #[default]
+    Content,
+    /// Split by the token count of the fully rendered chunk (accurate, slower).
+    Rendered,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

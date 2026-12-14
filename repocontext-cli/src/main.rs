@@ -12,10 +12,10 @@ use std::{
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use repocontext_core::{
-    OutputFormat, PackMode, PackOverrides, PackReport, SearchMode, SearchOptions,
+    OutputFormat, PackMode, PackOverrides, PackReport, SearchMode, SearchOptions, SplitMetric,
     audit_repository_with_overrides, clear_git_cache, diff_repository, enforce_git_cache_quota,
     get_project_tree_with_overrides, git_cache_stats, is_exact_tokenizer, list_repository_files,
-    outline_file, outline_repository, pack_repository_split_with_overrides,
+    outline_file, outline_repository, pack_repository_split_with_metric,
     pack_repository_with_overrides, read_file_range, read_filtered_file, relativize_to_root,
     search_repository, write_default_config,
 };
@@ -126,6 +126,12 @@ struct PackArgs {
     /// Token budget for the included file content (content tokens, without wrapper/tree markup).
     #[arg(long)]
     max_tokens: Option<usize>,
+    /// Budget for the fully rendered document (content plus tree and markup).
+    #[arg(long)]
+    max_rendered_tokens: Option<usize>,
+    /// Fail instead of warning when the rendered document exceeds --max-rendered-tokens.
+    #[arg(long, requires = "max_rendered_tokens")]
+    fail_over_budget: bool,
     /// Maximum size for any one file (default 1 MiB; hard maximum 100 MiB).
     #[arg(long)]
     max_file_bytes: Option<u64>,
@@ -165,6 +171,9 @@ struct PackArgs {
     /// Only pack files changed since this Git revision (untracked files included).
     #[arg(long)]
     changed_since: Option<String>,
+    /// Ask Git to detect renames in --changed-since (disabled by default).
+    #[arg(long, requires = "changed_since")]
+    find_renames: bool,
     /// Include lockfiles (Cargo.lock, package-lock.json, etc.). Excluded by default.
     #[arg(long)]
     include_lockfiles: bool,
@@ -177,6 +186,9 @@ struct PackArgs {
         conflicts_with_all = ["stdout", "clipboard"]
     )]
     split_output: Option<usize>,
+    /// Metric used to decide --split-output boundaries (default: content).
+    #[arg(long, value_enum, requires = "split_output")]
+    split_by: Option<SplitByArg>,
     /// Copy the result to the system clipboard (requires feature `clipboard`).
     #[arg(long, conflicts_with_all = ["output", "stdout"])]
     clipboard: bool,
@@ -392,6 +404,23 @@ enum AuditFormatArg {
     Table,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum SplitByArg {
+    /// Split by content tokens only (fast, ignores tree/markup overhead).
+    Content,
+    /// Split by the fully rendered chunk size (accurate, re-renders candidates).
+    Rendered,
+}
+
+impl From<SplitByArg> for SplitMetric {
+    fn from(value: SplitByArg) -> Self {
+        match value {
+            SplitByArg::Content => Self::Content,
+            SplitByArg::Rendered => Self::Rendered,
+        }
+    }
+}
+
 impl From<FormatArg> for OutputFormat {
     fn from(value: FormatArg) -> Self {
         match value {
@@ -470,6 +499,8 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
         mode: args.mode.map(Into::into),
         format: args.format.map(Into::into),
         max_tokens: args.max_tokens,
+        max_rendered_tokens: args.max_rendered_tokens,
+        fail_over_budget: args.fail_over_budget.then_some(true),
         max_file_bytes: args.max_file_bytes,
         max_total_bytes: args.max_total_bytes,
         max_files: args.max_files,
@@ -481,6 +512,7 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
         model: args.tokenizer,
         deterministic: args.deterministic.then_some(true),
         changed_since: args.changed_since,
+        find_renames: args.find_renames.then_some(true),
         include_lockfiles: args.include_lockfiles.then_some(true),
     };
     if let Some(max_tokens_per_chunk) = args.split_output {
@@ -488,11 +520,16 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
             .output
             .as_ref()
             .context("--split-output requiere --output")?;
-        let split = pack_repository_split_with_overrides(
+        let split_by = args
+            .split_by
+            .map(Into::into)
+            .unwrap_or(SplitMetric::Content);
+        let split = pack_repository_split_with_metric(
             &args.source.source,
             args.source.revision,
             overrides,
             max_tokens_per_chunk,
+            split_by,
         )
         .context("no se pudo empaquetar el repositorio en partes")?;
         for chunk in &split.chunks {
@@ -500,12 +537,13 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
             write_atomic(&chunk_path, chunk.content.as_bytes())?;
             if !args.quiet {
                 eprintln!(
-                    "Parte {}/{}: {} ({} archivos, {} tokens)",
+                    "Parte {}/{}: {} ({} archivos, {} tokens contenido, {} renderizados)",
                     chunk.index,
                     chunk.total,
                     chunk_path.display(),
                     chunk.included_files,
-                    chunk.estimated_tokens
+                    chunk.estimated_tokens,
+                    chunk.rendered_tokens
                 );
             }
         }

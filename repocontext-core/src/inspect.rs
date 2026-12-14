@@ -14,11 +14,14 @@ use crate::{
     AuditReport, BatchFileItem, BatchFileRequest, BatchReadResult, DiffResult, Error, FileAudit,
     FileEntry, FileList, FileSlice, OutlineBatchResult, OutputFormat, PackChunk, PackConfig,
     PackMode, PackOverrides, PackReport, PackResult, ProjectTree, RepositoryMetadata, Result,
-    SearchFileCount, SearchMatch, SearchMode, SearchOptions, SearchResult, SplitPackResult,
-    SymbolOutline,
+    SearchFileCount, SearchMatch, SearchMode, SearchOptions, SearchResult, SplitMetric,
+    SplitPackResult, SymbolOutline,
     compress::{compress_source, extract_symbols_outline},
     format::{self, RenderFile},
-    git::{RepoSource, changed_files_since, collect_git_diff, resolve_source, validate_diff_base},
+    git::{
+        RepoSource, changed_files_since_with_options, collect_git_diff, resolve_source,
+        validate_diff_base,
+    },
     security::{
         SecretScanner, ensure_within_root, ensure_within_root_canonical, is_sensitive_path,
         is_template_file,
@@ -84,13 +87,32 @@ pub fn pack_repository_split_with_overrides(
     overrides: PackOverrides,
     max_tokens_per_chunk: usize,
 ) -> Result<SplitPackResult> {
+    pack_repository_split_with_metric(
+        source,
+        revision,
+        overrides,
+        max_tokens_per_chunk,
+        SplitMetric::Content,
+    )
+}
+
+/// Like [`pack_repository_split_with_overrides`], but lets the caller choose
+/// whether chunk boundaries are based on content tokens or the fully rendered
+/// chunk (including tree and markup overhead).
+pub fn pack_repository_split_with_metric(
+    source: &str,
+    revision: Option<String>,
+    overrides: PackOverrides,
+    max_tokens_per_chunk: usize,
+    split_by: SplitMetric,
+) -> Result<SplitPackResult> {
     if max_tokens_per_chunk == 0 {
         return Err(Error::Config(
             "el tamaño máximo de tokens por parte debe ser mayor que cero".into(),
         ));
     }
     let prepared = prepare_repository(source, revision, ConfigInput::Overrides(overrides))?;
-    render_prepared_split(prepared, max_tokens_per_chunk)
+    render_prepared_split(prepared, max_tokens_per_chunk, split_by)
 }
 
 pub fn audit_repository(
@@ -420,7 +442,17 @@ fn render_prepared(mut prepared: PreparedRepository) -> Result<PackResult> {
     let rendered_tokens = TokenCounter::for_model(&prepared.effective.model).count(&content);
     prepared.report.rendered_tokens = rendered_tokens;
     let content_tokens = prepared.report.estimated_tokens;
-    if let Some(limit) = prepared.effective.max_tokens
+    if let Some(limit) = prepared.effective.max_rendered_tokens {
+        if rendered_tokens > limit {
+            let message = format!(
+                "el documento renderizado ({rendered_tokens} tokens incluyendo árbol/marcado) supera max_rendered_tokens={limit} (contenido={content_tokens} tokens)"
+            );
+            if prepared.effective.fail_over_budget {
+                return Err(Error::LimitExceeded(message));
+            }
+            push_report_warning(&mut prepared.report, message);
+        }
+    } else if let Some(limit) = prepared.effective.max_tokens
         && rendered_tokens > limit
     {
         push_report_warning(
@@ -440,27 +472,39 @@ fn render_prepared(mut prepared: PreparedRepository) -> Result<PackResult> {
 fn render_prepared_split(
     mut prepared: PreparedRepository,
     max_tokens_per_chunk: usize,
+    split_by: SplitMetric,
 ) -> Result<SplitPackResult> {
     let mut groups: Vec<Vec<&LoadedFile>> = Vec::new();
     let mut current: Vec<&LoadedFile> = Vec::new();
-    let mut current_tokens = 0_usize;
 
     for file in &prepared.selected {
         if file.tokens > max_tokens_per_chunk {
             push_report_warning(
                 &mut prepared.report,
                 format!(
-                    "{} ({} tokens) supera --split-tokens={}; se colocó en su propia parte",
+                    "{} ({} tokens de contenido) supera el presupuesto de {} tokens por parte; se colocó en su propia parte",
                     file.discovered.relative, file.tokens, max_tokens_per_chunk
                 ),
             );
         }
-        if !current.is_empty() && current_tokens.saturating_add(file.tokens) > max_tokens_per_chunk
-        {
+        let over_budget = if current.is_empty() {
+            false
+        } else {
+            match split_by {
+                SplitMetric::Content => {
+                    let tokens: usize = current.iter().map(|file| file.tokens).sum();
+                    tokens.saturating_add(file.tokens) > max_tokens_per_chunk
+                }
+                SplitMetric::Rendered => {
+                    let mut candidate = current.clone();
+                    candidate.push(file);
+                    render_chunk_group(&prepared, &candidate).rendered_tokens > max_tokens_per_chunk
+                }
+            }
+        };
+        if over_budget {
             groups.push(std::mem::take(&mut current));
-            current_tokens = 0;
         }
-        current_tokens = current_tokens.saturating_add(file.tokens);
         current.push(file);
     }
     if !current.is_empty() || groups.is_empty() {
@@ -470,60 +514,28 @@ fn render_prepared_split(
     let total = groups.len();
     let mut chunks = Vec::with_capacity(total);
     for (idx, group) in groups.into_iter().enumerate() {
-        let mut chunk_report = PackReport {
-            model: prepared.report.model.clone(),
-            ..PackReport::default()
-        };
-        let mut file_paths = Vec::with_capacity(group.len());
-        let mut rendered = Vec::with_capacity(group.len());
-        for file in &group {
-            chunk_report.included_files += 1;
-            chunk_report.total_bytes = chunk_report
-                .total_bytes
-                .saturating_add(file.discovered.bytes);
-            chunk_report.estimated_tokens =
-                chunk_report.estimated_tokens.saturating_add(file.tokens);
-            if file.redacted {
-                chunk_report.redacted_files += 1;
-            }
-            chunk_report.files.push(FileAudit {
-                path: camino::Utf8PathBuf::from(file.discovered.relative.clone()),
-                bytes: file.discovered.bytes,
-                lines: file.lines,
-                tokens: file.tokens,
-                language: file.language.clone(),
-            });
-            file_paths.push(file.discovered.relative.clone());
-            rendered.push(RenderFile {
-                path: &file.discovered.relative,
-                language: &file.language,
-                content: &file.content,
-                lines: file.lines,
-                tokens: file.tokens,
-                redacted: file.redacted,
-            });
+        let chunk = render_chunk_group(&prepared, &group);
+        if chunk.rendered_tokens > max_tokens_per_chunk {
+            push_report_warning(
+                &mut prepared.report,
+                format!(
+                    "la parte {}/{} renderiza {} tokens (incluyendo árbol/marcado), por encima del presupuesto de {} tokens",
+                    idx + 1,
+                    total,
+                    chunk.rendered_tokens,
+                    max_tokens_per_chunk
+                ),
+            );
         }
-        let tree = if prepared.effective.include_tree {
-            let paths: Vec<&str> = file_paths.iter().map(String::as_str).collect();
-            build_tree(&paths)
-        } else {
-            String::new()
-        };
-        let content = format::render(
-            prepared.effective.format,
-            &prepared.metadata,
-            &chunk_report,
-            &tree,
-            &rendered,
-        );
         chunks.push(PackChunk {
             index: idx + 1,
             total,
-            content,
-            included_files: chunk_report.included_files,
-            estimated_tokens: chunk_report.estimated_tokens,
-            total_bytes: chunk_report.total_bytes,
-            files: file_paths,
+            content: chunk.content,
+            included_files: chunk.report.included_files,
+            estimated_tokens: chunk.report.estimated_tokens,
+            rendered_tokens: chunk.rendered_tokens,
+            total_bytes: chunk.report.total_bytes,
+            files: chunk.file_paths,
         });
     }
 
@@ -532,6 +544,68 @@ fn render_prepared_split(
         report: prepared.report,
         metadata: prepared.metadata,
     })
+}
+
+struct RenderedChunk {
+    content: String,
+    report: PackReport,
+    file_paths: Vec<String>,
+    rendered_tokens: usize,
+}
+
+fn render_chunk_group(prepared: &PreparedRepository, group: &[&LoadedFile]) -> RenderedChunk {
+    let mut chunk_report = PackReport {
+        model: prepared.report.model.clone(),
+        ..PackReport::default()
+    };
+    let mut file_paths = Vec::with_capacity(group.len());
+    let mut rendered = Vec::with_capacity(group.len());
+    for file in group {
+        chunk_report.included_files += 1;
+        chunk_report.total_bytes = chunk_report
+            .total_bytes
+            .saturating_add(file.discovered.bytes);
+        chunk_report.estimated_tokens = chunk_report.estimated_tokens.saturating_add(file.tokens);
+        if file.redacted {
+            chunk_report.redacted_files += 1;
+        }
+        chunk_report.files.push(FileAudit {
+            path: camino::Utf8PathBuf::from(file.discovered.relative.clone()),
+            bytes: file.discovered.bytes,
+            lines: file.lines,
+            tokens: file.tokens,
+            language: file.language.clone(),
+        });
+        file_paths.push(file.discovered.relative.clone());
+        rendered.push(RenderFile {
+            path: &file.discovered.relative,
+            language: &file.language,
+            content: &file.content,
+            lines: file.lines,
+            tokens: file.tokens,
+            redacted: file.redacted,
+        });
+    }
+    let tree = if prepared.effective.include_tree {
+        let paths: Vec<&str> = file_paths.iter().map(String::as_str).collect();
+        build_tree(&paths)
+    } else {
+        String::new()
+    };
+    let content = format::render(
+        prepared.effective.format,
+        &prepared.metadata,
+        &chunk_report,
+        &tree,
+        &rendered,
+    );
+    let rendered_tokens = TokenCounter::for_model(&prepared.effective.model).count(&content);
+    RenderedChunk {
+        content,
+        report: chunk_report,
+        file_paths,
+        rendered_tokens,
+    }
 }
 
 fn build_audit_report(prepared: PreparedRepository) -> AuditReport {
@@ -559,7 +633,7 @@ fn discover_filtered_files(
     let changed_filter = if let Some(base) = effective.changed_since.as_deref() {
         validate_diff_base(base)?;
         Some(
-            changed_files_since(root, base)?
+            changed_files_since_with_options(root, base, effective.find_renames)?
                 .into_iter()
                 .collect::<std::collections::BTreeSet<String>>(),
         )
@@ -673,6 +747,10 @@ fn merge_overrides_with_project(
             mode: overrides.mode.unwrap_or(defaults.mode),
             format: overrides.format.unwrap_or(defaults.format),
             max_tokens: overrides.max_tokens,
+            max_rendered_tokens: overrides.max_rendered_tokens,
+            fail_over_budget: overrides
+                .fail_over_budget
+                .unwrap_or(defaults.fail_over_budget),
             max_file_bytes: overrides.max_file_bytes.unwrap_or(defaults.max_file_bytes),
             max_total_bytes: overrides
                 .max_total_bytes
@@ -688,6 +766,7 @@ fn merge_overrides_with_project(
             model: overrides.model.clone().unwrap_or(defaults.model),
             deterministic: overrides.deterministic.unwrap_or(defaults.deterministic),
             changed_since: overrides.changed_since.clone(),
+            find_renames: overrides.find_renames.unwrap_or(defaults.find_renames),
             include_lockfiles: overrides
                 .include_lockfiles
                 .unwrap_or(defaults.include_lockfiles),
@@ -700,6 +779,8 @@ fn merge_overrides_with_project(
         overrides.mode,
         overrides.format,
         overrides.max_tokens,
+        overrides.max_rendered_tokens,
+        overrides.fail_over_budget,
         overrides.max_file_bytes,
         overrides.max_total_bytes,
         overrides.max_files,
@@ -711,6 +792,7 @@ fn merge_overrides_with_project(
         overrides.model.clone(),
         overrides.deterministic,
         overrides.changed_since.clone(),
+        overrides.find_renames,
         overrides.include_lockfiles,
         &project.pack,
         &defaults,
@@ -734,6 +816,9 @@ fn apply_project_config(
     }
     if effective.max_tokens.is_none() {
         effective.max_tokens = project.max_tokens;
+    }
+    if effective.max_rendered_tokens.is_none() {
+        effective.max_rendered_tokens = project.max_rendered_tokens;
     }
     if effective.max_file_bytes == defaults.max_file_bytes {
         effective.max_file_bytes = project.max_file_bytes.min(defaults.max_file_bytes);
@@ -770,6 +855,8 @@ fn build_effective_config(
     op_mode: Option<PackMode>,
     op_format: Option<OutputFormat>,
     op_max_tokens: Option<usize>,
+    op_max_rendered_tokens: Option<usize>,
+    op_fail_over_budget: Option<bool>,
     op_max_file_bytes: Option<u64>,
     op_max_total_bytes: Option<u64>,
     op_max_files: Option<usize>,
@@ -781,6 +868,7 @@ fn build_effective_config(
     op_model: Option<String>,
     op_deterministic: Option<bool>,
     op_changed_since: Option<String>,
+    op_find_renames: Option<bool>,
     op_include_lockfiles: Option<bool>,
     project: &PackConfig,
     defaults: &PackConfig,
@@ -789,6 +877,8 @@ fn build_effective_config(
     let mode = op_mode.unwrap_or(project.mode);
     let format = op_format.unwrap_or(project.format);
     let max_tokens = op_max_tokens.or(project.max_tokens);
+    let max_rendered_tokens = op_max_rendered_tokens.or(project.max_rendered_tokens);
+    let fail_over_budget = op_fail_over_budget.unwrap_or(defaults.fail_over_budget);
     let max_file_bytes =
         op_max_file_bytes.unwrap_or_else(|| project.max_file_bytes.min(defaults.max_file_bytes));
     let max_total_bytes =
@@ -804,12 +894,15 @@ fn build_effective_config(
     // Determinism and diffing are operator/CLI concerns.
     let deterministic = op_deterministic.unwrap_or(defaults.deterministic);
     let changed_since = op_changed_since;
+    let find_renames = op_find_renames.unwrap_or(defaults.find_renames);
     let include_lockfiles = op_include_lockfiles.unwrap_or(project.include_lockfiles);
 
     PackConfig {
         mode,
         format,
         max_tokens,
+        max_rendered_tokens,
+        fail_over_budget,
         max_file_bytes,
         max_total_bytes,
         max_files,
@@ -821,6 +914,7 @@ fn build_effective_config(
         model,
         deterministic,
         changed_since,
+        find_renames,
         include_lockfiles,
     }
 }
@@ -1631,6 +1725,11 @@ fn validate_limits(config: &PackConfig) -> Result<()> {
             "max_tokens debe ser mayor que cero".into(),
         ));
     }
+    if config.max_rendered_tokens == Some(0) {
+        return Err(Error::LimitExceeded(
+            "max_rendered_tokens debe ser mayor que cero".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -2143,7 +2242,7 @@ mod tests {
                 .report
                 .warnings
                 .iter()
-                .any(|w| w.contains("big.txt") && w.contains("--split-tokens"))
+                .any(|w| w.contains("big.txt") && w.contains("presupuesto"))
         );
     }
 
@@ -2158,6 +2257,85 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, Error::Config(_)));
+    }
+
+    #[test]
+    fn pack_split_rendered_metric_bounds_rendered_chunks() {
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["a.rs", "b.rs", "c.rs"] {
+            fs::write(
+                temp.path().join(name),
+                "fn main() { println!(\"hello\"); }\n".repeat(8),
+            )
+            .unwrap();
+        }
+
+        let split = pack_repository_split_with_metric(
+            temp.path().to_str().unwrap(),
+            None,
+            PackOverrides {
+                format: Some(crate::OutputFormat::Json),
+                deterministic: Some(true),
+                ..PackOverrides::default()
+            },
+            80,
+            SplitMetric::Rendered,
+        )
+        .unwrap();
+
+        assert!(split.chunks.len() >= 2);
+        assert_eq!(split.report.included_files, 3);
+        let mut paths = Vec::new();
+        for chunk in &split.chunks {
+            assert!(chunk.rendered_tokens > 0);
+            if chunk.included_files > 1 {
+                assert!(
+                    chunk.rendered_tokens <= 80,
+                    "parte {}/{} renderiza {} tokens con presupuesto 80",
+                    chunk.index,
+                    chunk.total,
+                    chunk.rendered_tokens
+                );
+            }
+            paths.extend(chunk.files.clone());
+        }
+        paths.sort();
+        assert_eq!(paths, vec!["a.rs", "b.rs", "c.rs"]);
+    }
+
+    #[test]
+    fn pack_warns_or_fails_when_rendered_budget_is_exceeded() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("big.txt"), "word ".repeat(200)).unwrap();
+
+        let warned = pack_repository_with_overrides(
+            temp.path().to_str().unwrap(),
+            None,
+            PackOverrides {
+                max_rendered_tokens: Some(10),
+                ..PackOverrides::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            warned
+                .report
+                .warnings
+                .iter()
+                .any(|w| w.contains("max_rendered_tokens"))
+        );
+
+        let err = pack_repository_with_overrides(
+            temp.path().to_str().unwrap(),
+            None,
+            PackOverrides {
+                max_rendered_tokens: Some(10),
+                fail_over_budget: Some(true),
+                ..PackOverrides::default()
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::LimitExceeded(_)));
     }
 
     #[test]

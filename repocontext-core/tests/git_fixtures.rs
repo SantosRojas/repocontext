@@ -1,7 +1,8 @@
 use std::{fs, path::Path, process::Command};
 
 use repocontext_core::{
-    PackConfig, changed_files_since, diff_repository, pack_repository, read_filtered_file,
+    PackConfig, changed_files_since, changed_files_since_with_options, diff_repository,
+    pack_repository, read_filtered_file,
 };
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -91,6 +92,23 @@ fn changed_since_and_diff_handle_renames() {
     );
     assert!(diff.patch.contains("old_name.txt"));
     assert!(diff.patch.contains("new_name.txt"));
+}
+
+#[test]
+fn changed_since_with_opt_in_rename_detection_is_stable() {
+    let repo = init_repo();
+    fs::write(repo.path().join("old_name.txt"), "rename me\n").unwrap();
+    commit_all(repo.path(), "initial");
+    git(repo.path(), &["mv", "old_name.txt", "new_name.txt"]);
+    commit_all(repo.path(), "rename");
+
+    let plain = changed_files_since(repo.path(), "HEAD~1").unwrap();
+    let with_renames = changed_files_since_with_options(repo.path(), "HEAD~1", true).unwrap();
+    assert_eq!(plain, with_renames);
+    let mut sorted = with_renames.clone();
+    sorted.sort();
+    assert_eq!(with_renames, sorted);
+    assert!(with_renames.contains(&"new_name.txt".to_owned()));
 }
 
 #[test]

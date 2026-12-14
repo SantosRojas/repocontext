@@ -114,6 +114,10 @@ pub struct PackArgs {
     pub format: Option<OutputFormatArg>,
     /// Maximum content token budget (bounded by operator ceiling).
     pub max_tokens: Option<usize>,
+    /// Optional budget for the fully rendered document (tree and markup included, bounded by operator ceiling).
+    pub max_rendered_tokens: Option<usize>,
+    /// Fail instead of warning when `max_rendered_tokens` is exceeded (default false).
+    pub fail_over_budget: Option<bool>,
     /// Optional glob patterns or directory paths (e.g. `src/`) to include.
     pub include_patterns: Option<Vec<String>>,
     /// Optional glob patterns to exclude.
@@ -126,6 +130,8 @@ pub struct PackArgs {
     pub deterministic: Option<bool>,
     /// Only pack files changed since this Git revision (untracked files included).
     pub changed_since: Option<String>,
+    /// Ask Git to detect renames in `changed_since` (default false).
+    pub find_renames: Option<bool>,
     /// Include lockfiles such as Cargo.lock or package-lock.json (default false).
     pub include_lockfiles: Option<bool>,
 }
@@ -643,10 +649,20 @@ impl McpServer {
                 self.max_pack_tokens
             ));
         }
+        if let Some(rendered) = args.max_rendered_tokens
+            && (rendered == 0 || rendered > self.max_pack_tokens)
+        {
+            return tool_err(format!(
+                "max_rendered_tokens must be between 1 and {} (operator limit)",
+                self.max_pack_tokens
+            ));
+        }
         let overrides = PackOverrides {
             mode: args.mode.map(Into::into),
             format: args.format.map(Into::into),
             max_tokens: Some(requested_tokens),
+            max_rendered_tokens: args.max_rendered_tokens,
+            fail_over_budget: args.fail_over_budget,
             include_patterns: args.include_patterns,
             exclude_patterns: args.exclude_patterns,
             include_ignored: Some(false),
@@ -655,6 +671,7 @@ impl McpServer {
             model: args.tokenizer,
             deterministic: args.deterministic,
             changed_since: args.changed_since,
+            find_renames: args.find_renames,
             include_lockfiles: args.include_lockfiles,
             ..PackOverrides::default()
         };
@@ -1533,12 +1550,15 @@ mod tests {
                 mode: None,
                 format: None,
                 max_tokens: Some(2000),
+                max_rendered_tokens: None,
+                fail_over_budget: None,
                 include_patterns: None,
                 exclude_patterns: None,
                 tokenizer: None,
                 include_tree: None,
                 deterministic: None,
                 changed_since: None,
+                find_renames: None,
                 include_lockfiles: None,
             }))
             .await
@@ -1552,12 +1572,15 @@ mod tests {
                 mode: Some(PackModeArg::Full),
                 format: Some(OutputFormatArg::Markdown),
                 max_tokens: Some(500),
+                max_rendered_tokens: None,
+                fail_over_budget: None,
                 include_patterns: None,
                 exclude_patterns: None,
                 tokenizer: None,
                 include_tree: Some(true),
                 deterministic: Some(true),
                 changed_since: None,
+                find_renames: None,
                 include_lockfiles: None,
             }))
             .await

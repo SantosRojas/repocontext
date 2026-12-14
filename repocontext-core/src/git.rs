@@ -725,8 +725,25 @@ fn git_metadata(path: &Path) -> (Option<String>, Option<String>) {
 /// terminated by `--`, and rejected if it starts with `-` or contains whitespace/control
 /// characters, so it cannot inject Git options.
 pub fn changed_files_since(root: &Path, base: &str) -> Result<Vec<String>> {
+    changed_files_since_with_options(root, base, false)
+}
+
+/// Variant of [`changed_files_since`] that can opt into Git rename detection.
+///
+/// Rename detection only affects how the diff is reported; the returned set
+/// stays sorted (`BTreeSet`), so ordering is stable in both modes.
+pub fn changed_files_since_with_options(
+    root: &Path,
+    base: &str,
+    find_renames: bool,
+) -> Result<Vec<String>> {
     validate_diff_base(base)?;
     let timeout = Duration::from_secs(60);
+    let rename_flag = if find_renames {
+        "--find-renames"
+    } else {
+        "--no-renames"
+    };
     let diff = run_git_stdout_bounded(
         root,
         &[
@@ -735,7 +752,7 @@ pub fn changed_files_since(root: &Path, base: &str) -> Result<Vec<String>> {
             "diff",
             "--name-only",
             "-z",
-            "--no-renames",
+            rename_flag,
             "--diff-filter=ACMRTUXB",
             base,
             "--",

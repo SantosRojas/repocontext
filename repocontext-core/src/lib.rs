@@ -19,21 +19,23 @@ pub use compress::extract_symbols_outline;
 pub use config::{ProjectConfig, load_project_config, write_default_config};
 pub use error::{Error, Result};
 pub use git::{
-    GitCacheStats, RepoSource, ResolvedRepository, changed_files_since, clear_git_cache,
-    enforce_git_cache_quota, git_cache_dir, git_cache_quota_bytes, git_cache_stats, resolve_source,
+    GitCacheStats, RepoSource, ResolvedRepository, changed_files_since,
+    changed_files_since_with_options, clear_git_cache, enforce_git_cache_quota, git_cache_dir,
+    git_cache_quota_bytes, git_cache_stats, resolve_source,
 };
 pub use inspect::{
     audit_repository, audit_repository_with_overrides, diff_repository, get_project_tree,
     get_project_tree_with_overrides, list_repository_files, outline_file, outline_repo_file,
-    outline_repository, pack_repository, pack_repository_split_with_overrides,
-    pack_repository_with_overrides, read_file_range, read_filtered_file, read_repo_file,
-    read_repo_file_range, read_repo_files_batch, relativize_to_root, search_repository,
+    outline_repository, pack_repository, pack_repository_split_with_metric,
+    pack_repository_split_with_overrides, pack_repository_with_overrides, read_file_range,
+    read_filtered_file, read_repo_file, read_repo_file_range, read_repo_files_batch,
+    relativize_to_root, search_repository,
 };
 pub use model::{
     AuditReport, BatchFileItem, BatchFileRequest, BatchReadResult, DiffFileEntry, DiffResult,
     FileAudit, FileEntry, FileList, FileSlice, OmittedFile, OutlineBatchResult, OutputFormat,
     PackChunk, PackConfig, PackMode, PackOverrides, PackReport, PackResult, ProjectTree,
     RepositoryMetadata, SearchFileCount, SearchMatch, SearchMode, SearchOptions, SearchResult,
-    SplitPackResult, SymbolEntry, SymbolOutline,
+    SplitMetric, SplitPackResult, SymbolEntry, SymbolOutline,
 };
 pub use tokens::is_exact_tokenizer;

@@ -132,6 +132,10 @@ Los archivos omitidos se listan con su motivo en el reporte (`report.omitted` en
 
 Cuando `--max-tokens` es limitado, el presupuesto se asigna por relevancia (manifiestos, README, entrypoints y código fuente antes que tests, vendor, lockfiles y artefactos generados) y la salida se renderiza en orden de ruta para seguir siendo reproducible.
 
+`--max-tokens` cuenta solo el contenido de los archivos. Para acotar el documento completo (con árbol y marcado), usa `--max-rendered-tokens`; añade `--fail-over-budget` si prefieres que un exceso sea error en lugar de aviso. Con `--split-output`, el valor predeterminado `--split-by content` reparte por tokens de contenido y puede subestimar el overhead de árbol/marcado; `--split-by rendered` mide cada parte ya renderizada (más lento, pero respeta el límite real por parte).
+
+En `--changed-since`, la detección de renames está desactivada por defecto (más rápida y estable); añade `--find-renames` para que Git detecte movimientos. El conjunto devuelto sigue ordenado y un rename aparece como su ruta destino.
+
 ### Búsqueda, listado, diff y lectura por rangos
 
 ```bash

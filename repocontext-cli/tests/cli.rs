@@ -355,3 +355,51 @@ fn cache_info_reports_quota_and_gc_is_safe_on_empty_cache() {
     assert!(text.contains("cuota"), "{text}");
     assert!(text.contains("0.00 MiB liberados"), "{text}");
 }
+
+#[test]
+fn cli_split_by_rendered_and_fail_over_budget() {
+    let repo = tempfile::tempdir().unwrap();
+    for name in ["a.rs", "b.rs", "c.rs"] {
+        fs::write(repo.path().join(name), "fn main() {}\n".repeat(10)).unwrap();
+    }
+
+    let out_dir = tempfile::tempdir().unwrap();
+    let base = out_dir.path().join("bundle.json");
+    let out = bin()
+        .arg("pack")
+        .arg(repo.path())
+        .args([
+            "--format",
+            "json",
+            "--deterministic",
+            "--split-output",
+            "80",
+            "--split-by",
+            "rendered",
+            "--quiet",
+            "--output",
+        ])
+        .arg(&base)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(out_dir.path().join("bundle.part01.json").exists());
+
+    let fail = bin()
+        .arg("pack")
+        .arg(repo.path())
+        .args([
+            "--format",
+            "json",
+            "--no-tree",
+            "--max-rendered-tokens",
+            "5",
+            "--fail-over-budget",
+            "--quiet",
+        ])
+        .output()
+        .unwrap();
+    assert!(!fail.status.success());
+    let stderr = String::from_utf8_lossy(&fail.stderr);
+    assert!(stderr.contains("max_rendered_tokens"), "{stderr}");
+}
