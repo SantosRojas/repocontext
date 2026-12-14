@@ -52,8 +52,10 @@ pub fn list_repository_files(
     let limit = limit.min(100_000);
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
     let project_config = load_project_config_for_walk(&resolved.path)?;
+    let operator_explicit_includes = overrides.include_patterns.is_some();
     let effective = ConfigInput::Overrides(overrides).resolve(project_config.as_ref())?;
-    let (files, warnings, _sensitive) = discover_filtered_files(&resolved.path, &effective)?;
+    let (files, warnings, _sensitive) =
+        discover_filtered_files(&resolved.path, &effective, operator_explicit_includes)?;
     let total_bytes = files
         .iter()
         .fold(0_u64, |total, file| total.saturating_add(file.bytes));
@@ -171,13 +173,15 @@ pub fn outline_repository(
         .canonicalize()
         .map_err(|e| crate::error::io_error(&resolved.path, e))?;
     let project_config = load_project_config_for_walk(&resolved.path)?;
+    let operator_explicit_includes = overrides.include_patterns.is_some();
     let effective = ConfigInput::Overrides(overrides).resolve(project_config.as_ref())?;
     let custom_patterns = project_config
         .as_ref()
         .map(|config| config.secrets.custom_patterns.clone())
         .unwrap_or_default();
     let scanner = SecretScanner::new(&custom_patterns)?;
-    let (discovered, warnings, _sensitive) = discover_filtered_files(&resolved.path, &effective)?;
+    let (discovered, warnings, _sensitive) =
+        discover_filtered_files(&resolved.path, &effective, operator_explicit_includes)?;
 
     let candidates: Vec<DiscoveredFile> = discovered
         .into_iter()
@@ -237,8 +241,12 @@ fn get_project_tree_inner(
     let started = Instant::now();
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
     let project_config = load_project_config_for_walk(&resolved.path)?;
+    // Extract flag before moving input
+    let operator_explicit_includes =
+        matches!(&input, ConfigInput::Overrides(o) if o.include_patterns.is_some());
     let effective = input.resolve(project_config.as_ref())?;
-    let (files, warnings, _sensitive) = discover_filtered_files(&resolved.path, &effective)?;
+    let (files, warnings, _sensitive) =
+        discover_filtered_files(&resolved.path, &effective, operator_explicit_includes)?;
     let total_bytes = files
         .iter()
         .fold(0_u64, |total, file| total.saturating_add(file.bytes));

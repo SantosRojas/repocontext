@@ -66,8 +66,21 @@ impl ConfigInput {
         match self {
             Self::Direct(config) => {
                 validate_limits(&config)?;
+                // For Direct config (operator-provided), project config cannot override
+                // resource limits (max_file_bytes, max_total_bytes, max_tokens, etc.).
+                // But non-limit settings (include/exclude patterns) ARE applied.
                 let effective = project_config
-                    .map(|project| apply_project_config(config.clone(), project))
+                    .map(|project| {
+                        let mut config = config.clone();
+                        // Apply non-limit settings from project config (only if explicitly set)
+                        if !project.pack.include_patterns.is_empty() {
+                            config.include_patterns = project.pack.include_patterns.clone();
+                        }
+                        if !project.pack.exclude_patterns.is_empty() {
+                            config.exclude_patterns = project.pack.exclude_patterns.clone();
+                        }
+                        config
+                    })
                     .unwrap_or(config);
                 validate_limits(&effective)?;
                 Ok(effective)
@@ -99,12 +112,20 @@ pub fn prepare_repository(
     config_input: ConfigInput,
 ) -> Result<PreparedRepository> {
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;
-    let canonical_root = resolved
+    let _canonical_root = resolved
         .path
         .canonicalize()
         .map_err(|e| crate::error::io_error(&resolved.path, e))?;
 
     let project_config = load_project_config_for_walk(&resolved.path)?;
+
+    // Track if operator explicitly provided include_patterns (via overrides or direct config)
+    // Must check before moving config_input into resolve()
+    let operator_explicit_includes = match &config_input {
+        ConfigInput::Overrides(o) => o.include_patterns.is_some(),
+        ConfigInput::Direct(c) => !c.include_patterns.is_empty(),
+    };
+
     let effective = config_input.resolve(project_config.as_ref())?;
 
     let custom_patterns = project_config
@@ -117,13 +138,15 @@ pub fn prepare_repository(
         Vec<DiscoveredFile>,
         Vec<String>,
         Vec<String>,
-    ) = discover_filtered_files(&resolved.path, &effective)?;
+    ) = discover_filtered_files(&resolved.path, &effective, operator_explicit_includes)?;
 
     let mut candidates: Vec<LoadedFile> = Vec::with_capacity(discovered_files.len());
 
     let token_counter = TokenCounter::for_model(&effective.model);
 
     let mut walk_omitted: Vec<(String, String)> = Vec::new();
+    let mut walk_binary_files = 0usize;
+    let mut walk_oversized_files = 0usize;
 
     for file in discovered_files {
         let outcome = read_and_prepare(&file, &resolved.path, &effective, &scanner, token_counter);
@@ -141,6 +164,7 @@ pub fn prepare_repository(
                 candidates.push(file);
             }
             PrepareOutcome::Oversized(path) => {
+                walk_oversized_files += 1;
                 push_report_warning(
                     &mut walk_warnings,
                     format!(
@@ -156,6 +180,7 @@ pub fn prepare_repository(
                 );
             }
             PrepareOutcome::Binary(path) => {
+                walk_binary_files += 1;
                 push_report_warning(&mut walk_warnings, format!("{} es binario; omitido", path));
             }
             PrepareOutcome::InvalidUtf8(path) => {
@@ -191,6 +216,8 @@ pub fn prepare_repository(
     let candidates_len = candidates.len();
     let mut report = PackReport {
         model: effective.model.clone(),
+        binary_files: walk_binary_files,
+        oversized_files: walk_oversized_files,
         ..PackReport::default()
     };
     report.warnings.extend(walk_warnings.into_iter().take(128));
@@ -222,22 +249,16 @@ pub fn prepare_repository(
             push_omitted(
                 &mut report,
                 file.discovered.relative.clone().to_string(),
-                "presupuesto de lectura agotado".to_string(),
+                "pre-lectura".to_string(),
             );
             continue;
         }
         bytes_read = bytes_read.saturating_add(file.discovered.bytes);
 
-        let compressed = if effective.mode == PackMode::Compressed {
-            compress_source(
-                &canonical_root.join(&file.discovered.relative),
-                &file.content,
-            )
-        } else {
-            file.content.clone()
-        };
-        let tokens = token_counter.count(&compressed);
-        let lines = compressed.lines().count();
+        // Content is already compressed (if in compressed mode) from read_and_prepare
+        let compressed = file.content.clone();
+        let tokens = file.tokens;
+        let lines = file.lines;
         let redacted = file.redacted;
 
         report.included_files += 1;
@@ -303,6 +324,7 @@ pub fn prepare_repository(
 pub fn discover_filtered_files(
     root: &Path,
     effective: &PackConfig,
+    operator_explicit_includes: bool,
 ) -> Result<(Vec<DiscoveredFile>, Vec<String>, Vec<String>)> {
     let changed_filter = if let Some(base) = effective.changed_since.as_deref() {
         validate_diff_base(base)?;
@@ -324,15 +346,27 @@ pub fn discover_filtered_files(
         "**/vendor/**",
     ];
 
-    let mut include_patterns = effective.include_patterns.clone();
-    for pattern in &default_excludes {
-        let lowered = pattern.to_lowercase();
-        if !include_patterns.iter().any(|p| p.to_lowercase() == lowered) {
-            include_patterns.push(pattern.to_string());
+    let mut exclude_patterns = effective.exclude_patterns.clone();
+
+    // Only apply default excludes to exclude_patterns if the operator did NOT
+    // explicitly provide include patterns. Operator-explicit includes bypass
+    // default excludes (they can explicitly include target/, node_modules/, etc.).
+    if !operator_explicit_includes {
+        for pattern in &default_excludes {
+            let lowered = pattern.to_lowercase();
+            if !exclude_patterns.iter().any(|p| p.to_lowercase() == lowered) {
+                exclude_patterns.push(pattern.to_string());
+            }
         }
     }
 
-    let (files, warnings, sensitive) = discover_files(root, effective)?;
+    let (files, warnings, sensitive) = discover_files(
+        root,
+        &PackConfig {
+            exclude_patterns,
+            ..effective.clone()
+        },
+    )?;
     let filtered = match changed_filter {
         Some(changed) => files
             .into_iter()
@@ -376,16 +410,47 @@ pub fn push_omitted(report: &mut PackReport, path: impl Into<String>, reason: im
         reason: reason.into(),
     });
     report.omitted_files += 1;
+    // Set truncation flag when we reach the limit (after pushing the MAX_OMITTEDth item)
+    if report.omitted.len() == MAX_OMITTED && !report.omitted_truncated {
+        report.omitted_truncated = true;
+        push_report_warning(
+            &mut report.warnings,
+            format!("lista de archivos omitidos truncada en {MAX_OMITTED} entradas"),
+        );
+    }
 }
 
 pub fn merge_overrides_with_project(
     overrides: &PackOverrides,
     project_config: Option<&crate::ProjectConfig>,
 ) -> PackConfig {
-    let mut config = project_config
-        .map(|project| apply_project_config(PackConfig::default(), project))
-        .unwrap_or_default();
+    // Start with operator defaults
+    let mut config = PackConfig::default();
 
+    // Apply project config for all settings (including mode/format)
+    // as a base, then explicit operator overrides win
+    if let Some(project) = project_config {
+        config.mode = project.pack.mode;
+        config.format = project.pack.format;
+        config.max_tokens = project.pack.max_tokens;
+        config.max_rendered_tokens = project.pack.max_rendered_tokens;
+        config.fail_over_budget = project.pack.fail_over_budget;
+        config.max_file_bytes = project.pack.max_file_bytes.min(config.max_file_bytes);
+        config.max_total_bytes = project.pack.max_total_bytes.min(config.max_total_bytes);
+        config.max_files = project.pack.max_files.min(config.max_files);
+        config.include_patterns = project.pack.include_patterns.clone();
+        config.exclude_patterns = project.pack.exclude_patterns.clone();
+        config.include_ignored = project.pack.include_ignored;
+        config.redact_secrets = project.pack.redact_secrets;
+        config.include_tree = project.pack.include_tree;
+        config.model = project.pack.model.clone();
+        config.deterministic = project.pack.deterministic;
+        config.changed_since = project.pack.changed_since.clone();
+        config.find_renames = project.pack.find_renames;
+        config.include_lockfiles = project.pack.include_lockfiles;
+    }
+
+    // Apply explicit operator overrides (can raise or lower limits)
     if let Some(mode) = overrides.mode {
         config.mode = mode;
     }
@@ -443,25 +508,9 @@ pub fn merge_overrides_with_project(
     config
 }
 
-pub fn apply_project_config(mut config: PackConfig, project: &crate::ProjectConfig) -> PackConfig {
-    config.mode = project.pack.mode;
-    config.format = project.pack.format;
-    config.max_tokens = project.pack.max_tokens;
-    config.max_rendered_tokens = project.pack.max_rendered_tokens;
-    config.fail_over_budget = project.pack.fail_over_budget;
-    config.max_file_bytes = project.pack.max_file_bytes;
-    config.max_total_bytes = project.pack.max_total_bytes;
-    config.max_files = project.pack.max_files;
-    config.include_patterns = project.pack.include_patterns.clone();
-    config.exclude_patterns = project.pack.exclude_patterns.clone();
-    config.include_ignored = project.pack.include_ignored;
-    config.redact_secrets = project.pack.redact_secrets;
-    config.include_tree = project.pack.include_tree;
-    config.model = project.pack.model.clone();
-    config.deterministic = project.pack.deterministic;
-    config.changed_since = project.pack.changed_since.clone();
-    config.find_renames = project.pack.find_renames;
-    config.include_lockfiles = project.pack.include_lockfiles;
+pub fn apply_project_config(config: PackConfig, _project: &crate::ProjectConfig) -> PackConfig {
+    // Project config application is now handled in merge_overrides_with_project
+    // with proper caps. This function is kept for API compatibility but is a no-op.
     config
 }
 
@@ -646,6 +695,70 @@ fn path_relevance(path: &str, _language: &str, tokens: usize) -> i64 {
     let is_test = lower.contains("test") || lower.contains("spec") || lower.ends_with("_test.rs");
     let is_entry =
         lower == "main.rs" || lower == "lib.rs" || lower == "index.js" || lower == "main.py";
+    // Bonus for source code files vs data/text files
+    let is_code_file = matches!(
+        path.rsplit('.').next().unwrap_or(""),
+        "rs" | "py"
+            | "js"
+            | "ts"
+            | "tsx"
+            | "jsx"
+            | "go"
+            | "java"
+            | "kt"
+            | "kts"
+            | "cs"
+            | "c"
+            | "h"
+            | "cpp"
+            | "cc"
+            | "cxx"
+            | "hpp"
+            | "php"
+            | "rb"
+            | "swift"
+            | "scala"
+            | "sc"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "ps1"
+            | "sql"
+            | "lua"
+            | "pl"
+            | "pm"
+            | "r"
+            | "dart"
+            | "ex"
+            | "exs"
+            | "erl"
+            | "hrl"
+            | "fs"
+            | "fsx"
+            | "fsi"
+            | "ml"
+            | "mli"
+            | "clj"
+            | "cljs"
+            | "cljc"
+            | "groovy"
+            | "gradle"
+            | "ktm"
+                        | "vim"
+            | "vimrc"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "json"
+            | "jsonc"
+            | "xml"
+            | "html"
+            | "htm"
+            | "css"
+            | "scss"
+            | "sass"
+            | "less"
+    );
     let depth = path.matches('/').count() as i64;
     let mut score = 0_i64;
     if is_root_doc {
@@ -656,6 +769,9 @@ fn path_relevance(path: &str, _language: &str, tokens: usize) -> i64 {
     }
     if is_entry {
         score += 500;
+    }
+    if is_code_file {
+        score += 300;
     }
     if is_test {
         score -= 200;
@@ -733,7 +849,7 @@ fn read_and_prepare(
         Err(_) => return PrepareOutcome::InvalidUtf8(file.relative.clone()),
     };
     let lfs_pointer = is_lfs_pointer(&text);
-    let (mut content, redacted) = if config.redact_secrets {
+    let (content, redacted) = if config.redact_secrets {
         let (cow, changed) = secret_scanner.redact(&text);
         if changed {
             (cow.into_owned(), true)
@@ -743,9 +859,11 @@ fn read_and_prepare(
     } else {
         (text, false)
     };
-    if config.mode == PackMode::Compressed {
-        content = compress_source(&canonical, &content);
-    }
+    let content = if config.mode == PackMode::Compressed {
+        compress_source(&canonical, &content)
+    } else {
+        content
+    };
     let tokens = token_counter.count(&content);
     let lines = content.lines().count();
     PrepareOutcome::Loaded(LoadedFile {

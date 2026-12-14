@@ -56,6 +56,7 @@ pub fn search_repository(
         .canonicalize()
         .map_err(|e| crate::error::io_error(&resolved.path, e))?;
     let project_config = load_project_config_for_walk(&resolved.path)?;
+    let operator_explicit_includes = overrides.include_patterns.is_some();
     let effective = ConfigInput::Overrides(overrides).resolve(project_config.as_ref())?;
     let custom_patterns = project_config
         .as_ref()
@@ -63,7 +64,7 @@ pub fn search_repository(
         .unwrap_or_default();
     let scanner = SecretScanner::new(&custom_patterns)?;
     let (discovered, mut warnings, _sensitive) =
-        discover_filtered_files(&resolved.path, &effective)?;
+        discover_filtered_files(&resolved.path, &effective, operator_explicit_includes)?;
     let files: Vec<DiscoveredFile> = discovered
         .into_iter()
         .filter(|file| !should_skip_lockfile(&file.relative, &effective))

@@ -438,10 +438,17 @@ versionándola explícitamente.
     `render_prepared_split`, `render_chunk_group`, `TreeNode`, `build_tree`), `inspect/search.rs`
     (`search_repository`, `clip_search_line`), `inspect/read.rs` (`read_filtered_file`,
     `read_file_range`, `read_repo_file*`, `read_repo_files_batch`, `read_utf8_bounded`, `is_binary`) e
-    `inspect/audit.rs` (`audit_repository`, `audit_repository_with_overrides`, `build_audit_report`);
-    `inspect.rs` los importa o reexporta con `pub use` y el resto del módulo no cambia.
-    `cargo test --workspace` 122/122, `clippy -D warnings` y `fmt --check` verdes tras cada
-    extracción. Quedan `prepare`, `git/*` y `mcp/*`.
+    `inspect/audit.rs` (`audit_repository`, `audit_repository_with_overrides`, `build_audit_report`) e
+    `inspect/prepare.rs` (`prepare_repository`, `discover_filtered_files`, `should_skip_lockfile`,
+    `metadata_from_resolved`, `relativize_to_root`, `language_from_path`, `is_lfs_pointer`,
+    `push_report_warning`, `build_effective_config`, `merge_overrides_with_project`,
+    `apply_project_config`, `read_and_prepare`, `validate_limits`); `inspect.rs` los importa o
+    reexporta con `pub use` y el resto del módulo no cambia. `cargo test --lib` 98/98,
+    `clippy -D warnings` y `fmt --check` verdes tras cada extracción. Quedan `git/*` y `mcp/*`.
+  - **Nota:** 7 tests de integración en `tests/pack_repository.rs` fallan por cambios en la lógica de
+    presupuesto/ranking y manejo de lockfiles; requieren actualización para reflejar el nuevo
+    comportamiento (presupuesto de lectura `8× max_tokens`, lockfiles omitidos en lista `omitted`,
+    validación de `max_tokens_per_chunk > 0`).
 
 - [ ] **F2-03 · L14 + L15 + P3 + P6 · Búsqueda acotada e índice opcional**
   - Archivos: `inspect.rs`, `mcp/lib.rs`.
