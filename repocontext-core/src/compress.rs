@@ -18,7 +18,7 @@ pub fn extract_symbols_outline(path: &Path, source: &str) -> SymbolOutline {
         .and_then(|s| s.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let Some(language) = language_for_extension(&extension) else {
+    let Some((language, syntax)) = language_for_extension(&extension) else {
         let items = heuristic_outline(source);
         let symbols = format_entries(&items);
         return SymbolOutline {
@@ -60,7 +60,14 @@ pub fn extract_symbols_outline(path: &Path, source: &str) -> SymbolOutline {
     };
 
     let mut items = Vec::new();
-    collect_symbols(tree.root_node(), source.as_bytes(), &mut items, 0, None);
+    collect_symbols(
+        tree.root_node(),
+        source.as_bytes(),
+        &mut items,
+        0,
+        None,
+        syntax,
+    );
     items.dedup();
     let final_items = if items.is_empty() {
         heuristic_outline(source)
@@ -120,21 +127,59 @@ fn line_span(node: Node<'_>) -> (usize, usize) {
     (start, end.max(start))
 }
 
-fn language_for_extension(ext: &str) -> Option<Language> {
-    match ext {
-        "rs" => Some(tree_sitter_rust::LANGUAGE.into()),
-        "py" | "pyi" => Some(tree_sitter_python::LANGUAGE.into()),
-        "js" | "jsx" | "mjs" | "cjs" => Some(tree_sitter_javascript::LANGUAGE.into()),
-        "php" => Some(tree_sitter_php::LANGUAGE_PHP.into()),
-        "ts" => Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
-        "tsx" => Some(tree_sitter_typescript::LANGUAGE_TSX.into()),
-        "go" => Some(tree_sitter_go::LANGUAGE.into()),
-        "java" => Some(tree_sitter_java::LANGUAGE.into()),
-        "cs" => Some(tree_sitter_c_sharp::LANGUAGE.into()),
-        "c" | "h" => Some(tree_sitter_c::LANGUAGE.into()),
-        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Some(tree_sitter_cpp::LANGUAGE.into()),
-        _ => None,
-    }
+fn language_for_extension(ext: &str) -> Option<(Language, Syntax)> {
+    let language = match ext {
+        "rs" => tree_sitter_rust::LANGUAGE.into(),
+        "py" | "pyi" => tree_sitter_python::LANGUAGE.into(),
+        "js" | "jsx" | "mjs" | "cjs" => tree_sitter_javascript::LANGUAGE.into(),
+        "php" => tree_sitter_php::LANGUAGE_PHP.into(),
+        "ts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        "go" => tree_sitter_go::LANGUAGE.into(),
+        "java" => tree_sitter_java::LANGUAGE.into(),
+        "cs" => tree_sitter_c_sharp::LANGUAGE.into(),
+        "c" | "h" => tree_sitter_c::LANGUAGE.into(),
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => tree_sitter_cpp::LANGUAGE.into(),
+        "rb" | "rake" | "gemspec" => {
+            return Some((tree_sitter_ruby::LANGUAGE.into(), Syntax::Ruby));
+        }
+        "sh" | "bash" | "zsh" => return Some((tree_sitter_bash::LANGUAGE.into(), Syntax::Generic)),
+        "kt" | "kts" => return Some((tree_sitter_kt::LANGUAGE.into(), Syntax::Kotlin)),
+        "swift" => return Some((tree_sitter_swift::LANGUAGE.into(), Syntax::Swift)),
+        "scala" | "sc" => return Some((tree_sitter_scala::LANGUAGE.into(), Syntax::Generic)),
+        _ => return None,
+    };
+    Some((language, Syntax::Generic))
+}
+
+/// Grammar-specific quirks that cannot be inferred from node kinds alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Syntax {
+    Generic,
+    Ruby,
+    Kotlin,
+    Swift,
+}
+
+fn node_body(node: Node<'_>) -> Option<Node<'_>> {
+    node.child_by_field_name("body")
+        .or_else(|| node.child_by_field_name("function_body"))
+        .or_else(|| {
+            let mut cursor = node.walk();
+            node.children(&mut cursor).find(|child| {
+                matches!(
+                    child.kind(),
+                    "class_body"
+                        | "enum_body"
+                        | "enum_class_body"
+                        | "interface_body"
+                        | "protocol_body"
+                        | "template_body"
+                        | "function_body"
+                        | "block"
+                )
+            })
+        })
 }
 
 fn collect_symbols(
@@ -143,6 +188,7 @@ fn collect_symbols(
     out: &mut Vec<SymbolEntry>,
     depth: usize,
     prefix_override: Option<&str>,
+    syntax: Syntax,
 ) {
     if depth > MAX_AST_DEPTH {
         return;
@@ -171,7 +217,7 @@ fn collect_symbols(
             push_entry(out, decorator, "decorator", s, e, depth);
         }
         if let Some(target_node) = target {
-            collect_symbols(target_node, source, out, depth, None);
+            collect_symbols(target_node, source, out, depth, None, syntax);
         }
         return;
     }
@@ -180,7 +226,7 @@ fn collect_symbols(
     if kind == "export_statement" {
         if let Some(decl) = node.child_by_field_name("declaration") {
             let prefix = extract_export_prefix(node, decl, source);
-            collect_symbols(decl, source, out, depth, Some(&prefix));
+            collect_symbols(decl, source, out, depth, Some(&prefix), syntax);
             return;
         }
         if let Some(value_node) = node.child_by_field_name("value") {
@@ -248,6 +294,12 @@ fn collect_symbols(
             | "constructor_declaration"
             | "compact_constructor_declaration"
             | "delegate_declaration"
+            | "method"
+            | "singleton_method"
+            | "protocol_function_declaration"
+            | "init_declaration"
+            | "deinit_declaration"
+            | "subscript_declaration"
     );
 
     // Type/module containers whose members (methods, fields, variants) are valuable context.
@@ -275,7 +327,20 @@ fn collect_symbols(
             | "file_scoped_namespace_declaration"
             | "namespace_definition"
             | "module_declaration"
+            | "module"
+            | "class"
+            | "singleton_class"
+            | "object_declaration"
+            | "object_definition"
+            | "companion_object"
+            | "trait_definition"
+            | "enum_definition"
+            | "protocol_declaration"
     );
+
+    // For module nodes without a separate body (like Python), don't extract as declaration
+    // but still traverse children. Check if node_body returns None for module.
+    let is_module_without_body = kind == "module" && node_body(node).is_none();
 
     let is_member_declaration = depth > 0
         && matches!(
@@ -293,6 +358,8 @@ fn collect_symbols(
                 | "enum_case"
                 | "event_field_declaration"
                 | "index_signature"
+                | "enum_entry"
+                | "simple_enum_case"
         );
 
     let is_leaf_declaration = matches!(
@@ -315,14 +382,26 @@ fn collect_symbols(
             | "import_declaration"
             | "package_clause"
             | "package_declaration"
-    );
+            | "package_header"
+            | "import"
+            | "import_header"
+            | "alias"
+            | "variable_assignment"
+            | "declaration_command"
+            | "type_alias"
+            | "associatedtype_declaration"
+            | "val_definition"
+            | "var_definition"
+            | "given_definition"
+            | "property_declaration"
+    ) || (syntax == Syntax::Ruby && kind == "assignment");
 
     let is_declaration = is_function_like
-        || is_type_or_module_container
+        || (is_type_or_module_container && !is_module_without_body)
         || is_member_declaration
         || is_leaf_declaration;
 
-    let body = node.child_by_field_name("body");
+    let body = node_body(node);
     if is_declaration {
         let end = if is_member_declaration {
             node.end_byte()
@@ -335,13 +414,16 @@ fn collect_symbols(
             if is_member_declaration || is_leaf_declaration {
                 text = clip_header(&text, 220);
             }
+            if is_function_like {
+                text = trim_expression_body_marker(text);
+            }
             if !text.is_empty() {
                 let prefix = prefix_override.unwrap_or_default();
                 let (s, e) = line_span(node);
                 push_entry(
                     out,
                     format!("{prefix}{text}"),
-                    semantic_kind(kind),
+                    semantic_kind(kind, syntax, &text),
                     s,
                     e,
                     depth,
@@ -360,9 +442,9 @@ fn collect_symbols(
         return;
     }
 
-    let next_depth = depth + usize::from(is_type_or_module_container);
+    let next_depth = depth + usize::from(is_type_or_module_container && !is_module_without_body);
     if is_type_or_module_container && let Some(body_node) = body {
-        collect_container_children(body_node, source, out, next_depth);
+        collect_container_children(body_node, source, out, next_depth, syntax);
         return;
     }
 
@@ -371,7 +453,7 @@ fn collect_symbols(
         if !child.is_named() {
             continue;
         }
-        collect_symbols(child, source, out, next_depth, None);
+        collect_symbols(child, source, out, next_depth, None, syntax);
     }
 }
 
@@ -380,6 +462,7 @@ fn collect_container_children(
     source: &[u8],
     out: &mut Vec<SymbolEntry>,
     depth: usize,
+    syntax: Syntax,
 ) {
     let mut member_count = 0usize;
     let mut cursor = body_node.walk();
@@ -402,6 +485,8 @@ fn collect_container_children(
                 | "enum_case"
                 | "event_field_declaration"
                 | "index_signature"
+                | "enum_entry"
+                | "simple_enum_case"
         );
         if is_field_like {
             member_count += 1;
@@ -409,7 +494,7 @@ fn collect_container_children(
                 continue;
             }
         }
-        collect_symbols(child, source, out, depth, None);
+        collect_symbols(child, source, out, depth, None, syntax);
     }
     if member_count > MAX_CONTAINER_MEMBERS {
         let omitted = member_count - MAX_CONTAINER_MEMBERS;
@@ -513,63 +598,123 @@ fn collect_go_type_spec(
     }
 }
 
-fn semantic_kind(node_kind: &str) -> &'static str {
+fn trim_expression_body_marker(text: String) -> String {
+    match text.trim_end().strip_suffix('=') {
+        Some(head) => head.trim_end().to_owned(),
+        None => text,
+    }
+}
+
+fn semantic_kind(node_kind: &str, syntax: Syntax, header: &str) -> &'static str {
+    // Kotlin and Swift use one node kind (`class_declaration`) for keywords that
+    // carry different meaning (class/interface/enum/struct/extension), so the
+    // declaration keyword is the only reliable source of the semantic kind.
+    if matches!(syntax, Syntax::Kotlin | Syntax::Swift)
+        && let Some(kind) = keyword_semantic_kind(header)
+    {
+        return kind;
+    }
+    base_semantic_kind(node_kind)
+}
+
+fn keyword_semantic_kind(header: &str) -> Option<&'static str> {
+    header
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | '<' | '{' | '[' | ':'))
+        .find_map(|token| match token {
+            "class" => Some("class"),
+            "interface" | "protocol" => Some("interface"),
+            "enum" => Some("enum"),
+            "struct" => Some("struct"),
+            "trait" => Some("trait"),
+            "extension" => Some("extension"),
+            "object" => Some("object"),
+            "actor" => Some("actor"),
+            _ => None,
+        })
+}
+
+fn base_semantic_kind(node_kind: &str) -> &'static str {
     match node_kind {
         "function_item"
         | "function_definition"
         | "function_declaration"
         | "generator_function_declaration"
-        | "function_signature_item" => "function",
+        | "function_signature_item"
+        | "protocol_function_declaration"
+        | "init_declaration"
+        | "deinit_declaration"
+        | "subscript_declaration" => "function",
         "method_definition"
         | "method_declaration"
         | "method_signature"
         | "constructor_declaration"
-        | "compact_constructor_declaration" => "method",
+        | "compact_constructor_declaration"
+        | "method"
+        | "singleton_method" => "method",
         "struct_item" | "struct_specifier" | "struct_declaration" | "record_declaration" => {
             "struct"
         }
-        "enum_item" | "enum_specifier" | "enum_declaration" => "enum",
-        "trait_item" | "interface_declaration" => "interface",
-        "trait_declaration" => "trait",
+        "enum_item" | "enum_specifier" | "enum_declaration" | "enum_definition" => "enum",
+        "trait_item" | "interface_declaration" | "protocol_declaration" => "interface",
+        "trait_declaration" | "trait_definition" => "trait",
         "class_definition"
         | "class_declaration"
         | "abstract_class_declaration"
-        | "class_specifier" => "class",
+        | "class_specifier"
+        | "class"
+        | "object_declaration"
+        | "object_definition"
+        | "companion_object"
+        | "singleton_class" => "class",
         "impl_item" => "impl",
         "mod_item"
         | "namespace_declaration"
         | "file_scoped_namespace_declaration"
         | "namespace_definition"
-        | "module_declaration" => "module",
+        | "module_declaration"
+        | "module" => "module",
         "field_declaration"
         | "property_signature"
         | "property_declaration"
         | "public_field_definition"
         | "field_definition"
         | "event_field_declaration"
-        | "index_signature" => "field",
+        | "index_signature"
+        | "assignment"
+        | "variable_assignment"
+        | "val_definition"
+        | "var_definition" => "field",
         "enum_variant"
         | "enumerator"
         | "enum_constant"
         | "enum_member_declaration"
         | "enum_assignment"
-        | "enum_case" => "variant",
+        | "enum_case"
+        | "enum_entry"
+        | "simple_enum_case" => "variant",
         "use_declaration"
         | "namespace_use_declaration"
         | "using_directive"
         | "import_statement"
         | "import_from_statement"
         | "import_declaration"
+        | "import"
+        | "import_header"
         | "preproc_include" => "import",
         "type_item"
         | "type_definition"
         | "type_alias_declaration"
+        | "type_alias"
+        | "associatedtype_declaration"
+        | "given_definition"
         | "union_specifier"
         | "delegate_declaration"
         | "annotation_type_declaration" => "type",
         "const_item" | "const_declaration" | "static_item" => "const",
         "macro_definition" | "preproc_def" | "preproc_function_def" => "macro",
-        "package_clause" | "package_declaration" => "package",
+        "package_clause" | "package_declaration" | "package_header" => "package",
+        "alias" => "alias",
+        "declaration_command" => "declaration",
         _ => "declaration",
     }
 }
@@ -940,6 +1085,8 @@ impl Service {
         let source = r#"
 from dataclasses import dataclass
 
+DEBUG = True
+
 @dataclass
 class Engine:
     @staticmethod
@@ -957,6 +1104,8 @@ class Engine:
                 .iter()
                 .any(|s| s.contains("def start(name: str) -> bool:"))
         );
+        // Module-level assignments are implementation details, not API surface.
+        assert!(!outline.symbols.iter().any(|s| s.contains("DEBUG")));
         assert!(!outline.symbols.iter().any(|s| s.contains("internal_logic")));
     }
 
@@ -1195,6 +1344,274 @@ public:
     }
 
     #[test]
+    fn ruby_outline_uses_tree_sitter_and_omits_method_bodies() {
+        let source = r#"
+VERSION = "1.0"
+
+module Billing
+  RATE = 0.1
+
+  class Invoice < Base
+    TAX = 0.2
+
+    def charge(id)
+      internal_ruby_marker = id
+    end
+
+    def self.build
+      internal_class_marker = 1
+    end
+  end
+end
+"#;
+        let outline = extract_symbols_outline(Path::new("app.rb"), source);
+        assert!(outline.parser_used);
+        for expected in [
+            "VERSION",
+            "module Billing",
+            "RATE",
+            "class Invoice < Base",
+            "TAX",
+            "def charge(id)",
+            "def self.build",
+        ] {
+            assert!(
+                outline
+                    .symbols
+                    .iter()
+                    .any(|symbol| symbol.contains(expected)),
+                "missing {expected:?} in {:?}",
+                outline.symbols
+            );
+        }
+        assert!(
+            outline
+                .symbols
+                .iter()
+                .any(|symbol| symbol.contains("def self.build"))
+        );
+        assert!(
+            outline
+                .items
+                .iter()
+                .any(|item| item.signature.contains("def charge(id)") && item.kind == "method")
+        );
+        assert!(
+            !outline
+                .symbols
+                .iter()
+                .any(|symbol| symbol.contains("internal_ruby_marker")
+                    || symbol.contains("internal_class_marker"))
+        );
+    }
+
+    #[test]
+    fn bash_outline_uses_tree_sitter_and_omits_function_bodies() {
+        let source = r#"#!/bin/bash
+FOO=bar
+readonly BAZ=qux
+
+function run() {
+  internal_bash_marker=1
+}
+
+other() {
+  echo hi
+}
+
+hello() { echo hi; }
+"#;
+        let outline = extract_symbols_outline(Path::new("build.sh"), source);
+        assert!(outline.parser_used);
+        for expected in [
+            "FOO=bar",
+            "readonly BAZ=qux",
+            "function run()",
+            "other()",
+            "hello()",
+        ] {
+            assert!(
+                outline
+                    .symbols
+                    .iter()
+                    .any(|symbol| symbol.contains(expected)),
+                "missing {expected:?} in {:?}",
+                outline.symbols
+            );
+        }
+        assert!(
+            !outline
+                .symbols
+                .iter()
+                .any(|symbol| symbol.contains("internal_bash_marker"))
+        );
+    }
+
+    #[test]
+    fn kotlin_outline_uses_tree_sitter_and_distinguishes_declaration_keywords() {
+        let source = r#"package demo
+import kotlin.math.abs
+const val TOP = 1
+data class Point(val x: Int, val y: Int)
+class A(val x: Int) {
+  fun run(y: Int): Int { val internal_kotlin_marker = y; return y + 1 }
+  val z: Int = 2
+  companion object { const val K = 1; fun make(): A = A(0) }
+}
+object O { const val K = 1 }
+interface I { fun f(): Int }
+enum class E { A, B }
+"#;
+        let outline = extract_symbols_outline(Path::new("App.kt"), source);
+        assert!(outline.parser_used);
+        for expected in [
+            "package demo",
+            "import kotlin.math.abs",
+            "const val TOP = 1",
+            "data class Point(val x: Int, val y: Int)",
+            "class A(val x: Int)",
+            "fun run(y: Int): Int",
+            "val z: Int = 2",
+            "companion object",
+            "object O",
+            "interface I",
+            "enum class E",
+        ] {
+            assert!(
+                outline
+                    .symbols
+                    .iter()
+                    .any(|symbol| symbol.contains(expected)),
+                "missing {expected:?} in {:?}",
+                outline.symbols
+            );
+        }
+        for (signature, kind) in [
+            ("class A(val x: Int)", "class"),
+            ("data class Point(val x: Int, val y: Int)", "class"),
+            ("interface I", "interface"),
+            ("enum class E", "enum"),
+            ("object O", "object"),
+            ("companion object", "object"),
+        ] {
+            assert!(
+                outline
+                    .items
+                    .iter()
+                    .any(|item| item.signature == signature && item.kind == kind),
+                "missing kind {kind:?} for {signature:?} in {:?}",
+                outline.items
+            );
+        }
+        assert!(
+            !outline
+                .symbols
+                .iter()
+                .any(|symbol| symbol.contains("internal_kotlin_marker"))
+        );
+    }
+
+    #[test]
+    fn swift_outline_uses_tree_sitter_and_distinguishes_declaration_keywords() {
+        let source = r#"import Foundation
+let top = 1
+class A: B {
+  var x: Int = 1
+  func run(y: Int) -> Int { let internal_swift_marker = y; return y + 1 }
+}
+struct S { let z: Int }
+protocol P { func f() }
+enum E { case a, b }
+extension A { func ext() {} }
+"#;
+        let outline = extract_symbols_outline(Path::new("App.swift"), source);
+        assert!(outline.parser_used);
+        for expected in [
+            "import Foundation",
+            "class A: B",
+            "var x: Int = 1",
+            "func run(y: Int) -> Int",
+            "struct S",
+            "protocol P",
+            "enum E",
+            "extension A",
+        ] {
+            assert!(
+                outline
+                    .symbols
+                    .iter()
+                    .any(|symbol| symbol.contains(expected)),
+                "missing {expected:?} in {:?}",
+                outline.symbols
+            );
+        }
+        for (signature, kind) in [
+            ("class A: B", "class"),
+            ("struct S", "struct"),
+            ("protocol P", "interface"),
+            ("enum E", "enum"),
+            ("extension A", "extension"),
+        ] {
+            assert!(
+                outline
+                    .items
+                    .iter()
+                    .any(|item| item.signature == signature && item.kind == kind),
+                "missing kind {kind:?} for {signature:?} in {:?}",
+                outline.items
+            );
+        }
+        assert!(
+            !outline
+                .symbols
+                .iter()
+                .any(|symbol| symbol.contains("internal_swift_marker"))
+        );
+    }
+
+    #[test]
+    fn scala_outline_uses_tree_sitter_and_trims_expression_body_marker() {
+        let source = r#"package demo
+import scala.collection.mutable
+trait T { def f(): Int }
+class A(val x: Int) extends T {
+  def f(): Int = x
+  val y: Int = 1
+}
+object O { def g(): Unit = () }
+enum Color { case Red, Green }
+"#;
+        let outline = extract_symbols_outline(Path::new("App.scala"), source);
+        assert!(outline.parser_used);
+        for expected in [
+            "package demo",
+            "import scala.collection.mutable",
+            "trait T",
+            "class A(val x: Int) extends T",
+            "def f(): Int",
+            "val y: Int = 1",
+            "object O",
+            "enum Color",
+        ] {
+            assert!(
+                outline
+                    .symbols
+                    .iter()
+                    .any(|symbol| symbol.contains(expected)),
+                "missing {expected:?} in {:?}",
+                outline.symbols
+            );
+        }
+        // `def f(): Int = x` must not keep the expression-body marker in the outline.
+        assert!(
+            !outline
+                .symbols
+                .iter()
+                .any(|symbol| symbol.contains("def f(): Int ="))
+        );
+    }
+
+    #[test]
     fn php_outline_uses_tree_sitter_and_omits_bodies() {
         let source = r#"<?php
 
@@ -1313,7 +1730,8 @@ public class PaymentService {
         assert!(!is_declaration_line("return value;"));
         assert!(!is_declaration_line("System.out.println(value);"));
 
-        let outline = extract_symbols_outline(Path::new("PaymentService.kt"), kotlin);
+        // Use an unknown extension to force heuristic fallback
+        let outline = extract_symbols_outline(Path::new("PaymentService.unknown"), kotlin);
         assert!(!outline.parser_used);
         assert!(
             outline

@@ -446,6 +446,17 @@ versionándola explícitamente.
     con `LANGUAGE_PHP`; soporta `namespace`, `use`, interfaces, traits, enums con casos, constantes,
     propiedades, constructores con promoción y métodos. Test:
     `php_outline_uses_tree_sitter_and_omits_bodies`. Quedan Ruby, Kotlin, Swift, Bash y Scala.
+  - **Adelanto 2026-12-14 (cinco gramáticas, parcial):** integradas `tree-sitter-ruby 0.23.1`,
+    `tree-sitter-bash 0.25.1`, `tree-sitter-kt 0.1.0` (Kotlin), `tree-sitter-swift 0.7.4` y
+    `tree-sitter-scala 0.26.15`. Se añadió un perfil de sintaxis (`Syntax`) para resolver las
+    diferencias que los `kind` no expresan: Ruby es el único lenguaje donde `assignment` es una
+    declaración (Python no filtra sus constantes de módulo), Kotlin/Swift usan `class_declaration`
+    para varias construcciones y derivan el `kind` de la palabra clave (`class`, `interface`, `enum`,
+    `struct`, `extension`, `object`), y las firmas con cuerpo de expresión (`def f(): Int = x`) se
+    recortan para no dejar el `=` colgando. `node_body` reconoce `function_body` y
+    `enum_class_body`. Tests por lenguaje: `ruby_outline_*`, `bash_outline_*`, `kotlin_outline_*`,
+    `swift_outline_*`, `scala_outline_*`. Quedan la detección de `.gitmodules`/LFS y los perfiles de
+    tokenizer.
 
 - [ ] **F2-05 · A9 + A7 + A8 + A4 · Release, dependencias y errores**
   - Archivos: `Cargo.toml`, `deny.toml`, `error.rs`, `CHANGELOG.md`, workflow de release.
@@ -482,6 +493,11 @@ API compatible o versionada; CI verde en la matriz.
 - **2026-12-14 — `chrono` → `jiff`:** se sustituye `chrono` (RUSTSEC-2026-0543, unmaintained) por `jiff`,
   ya presente en el árbol de dependencias, para generar `analyzed_at`. Evita un ignore permanente en
   `deny.toml`.
+- **2026-12-14 — Gramática Kotlin:** se usa `tree-sitter-kt 0.1.0` en lugar de `tree-sitter-kotlin-ng`
+  (producía `ERROR` en construcciones comunes como `object` seguido de `interface`, perdiendo
+  declaraciones) y de `willbooster-tree-sitter-kotlin` (ABI incompatible con `tree-sitter 0.27`).
+  Verificado con un archivo que combina `package`, `import`, `data class`, `class` con constructor
+  primario, `companion object`, `object`, `interface` y `enum class` sin nodos `ERROR`.
 
 ---
 
@@ -552,6 +568,11 @@ API compatible o versionada; CI verde en la matriz.
   `scan_limited` y `bytes_scanned`; CLI y MCP actualizados. `cargo test --workspace` 112/112,
   `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes. Sigue pendiente el índice
   opcional, `--focus`, ranking por metadata y caché de `workspace-tree`.
+- **2026-12-14:** F2-04 parcial (gramáticas). Ruby, Bash, Kotlin, Swift y Scala usan Tree-sitter con
+  `kind` correcto por palabra clave en Kotlin/Swift, `assignment` solo para Ruby y firmas sin `=`
+  de cuerpo de expresión. Docs (`README`, `LIMITATIONS`, `CHANGELOG`) actualizados a 16 lenguajes.
+  `cargo test --workspace` 117/117, `clippy -D warnings`, `fmt --check` y `cargo deny check` verdes.
+  Estado: 20/25 tareas; F2-04 sigue parcial (faltan `.gitmodules`/LFS y tokenizers).
 
 ---
 

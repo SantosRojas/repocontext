@@ -19,7 +19,7 @@
 | Protocolo MCP oficial | `rmcp` 3.12.1 |
 | CLI | `clap` 4.6.10 |
 | Recorrido e ignore Git | `ignore` 0.4.33 |
-| AST | `tree-sitter` 0.27.2 + 11 gramáticas (Rust, Python, JS/TS, Go, Java, C#, C/C++, PHP) |
+| AST | `tree-sitter` 0.27.2 + 16 lenguajes (Rust, Python, JS/TS/TSX, Go, Java, C#, C/C++, PHP, Ruby, Bash, Kotlin, Swift, Scala) |
 | Conteo BPE | `tiktoken-rs` 0.12.1 |
 | Runtime MCP | `tokio` |
 | Errores y serialización | `thiserror`, `anyhow`, `serde`, `toml` |
@@ -163,7 +163,7 @@ repocontext diff ./mi-proyecto --base origin/main
 
 `search` devuelve JSON con `path`, `line`, `column`, `before_context`/`after_context` opcionales y texto redactado antes de evaluar el patrón (evitando sondeo de secretos). `--max-scanned-bytes` y `--timeout-ms` detienen el escaneo entre lotes y marcan `scan_limited` (con `bytes_scanned` y un aviso) sin confundirlo con el truncado por `max_results`. `list` devuelve rutas o JSON con tamaño y lenguaje. `read-range` devuelve la porción solicitada, `total_lines` y `next_start_line` si quedó truncado (máximo 5 000 líneas por llamada). `diff` devuelve la lista de archivos modificados/agregados/eliminados/no rastreados y el parche unificado redactado.
 
-`outline` extrae firmas con rangos de línea (`[Linicio-Lfin]`), campos de structs e interfaces y variantes de enums (en 11 lenguajes vía Tree-sitter) y acepta tanto un archivo como una carpeta; también relativiza la ruta cuando está dentro del repositorio.
+`outline` extrae firmas con rangos de línea (`[Linicio-Lfin]`), campos de structs e interfaces y variantes de enums (en 16 lenguajes vía Tree-sitter) y acepta tanto un archivo como una carpeta; también relativiza la ruta cuando está dentro del repositorio.
 
 ### Lockfiles, ignorados y secretos
 
