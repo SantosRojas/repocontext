@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo.
-**Progreso:** 23 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 3/5 (F2-03 parcial: focus+ranking; F2-04 parcial: gramáticas)
+**Progreso:** 24 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 4/5 (F2-03: focus+ranking+índice; F2-04 parcial: gramáticas)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -476,8 +476,12 @@ versionándola explícitamente.
     palabras clave de foco y suman +200 por coincidencia en ruta y +100 por coincidencia en
     nombre de directorio. CLI `--focus` y MCP `focus` expuestos en `pack`, `audit` y `tree`.
     Tests de relevancia existentes pasan (`token_budget_prefers_relevant_files_over_path_order`).
-    Quedan pendientes el índice opcional con invalidación, cachear `workspace-tree` y benchmark
-    índice vs recorrido.
+    **Evidencia 2026-12-14 (índice opcional):** `07318f0` añade módulo `index.rs` con `FileIndex`
+    (archivo `.repocontext.index` en raíz del repo) que cachea ruta relativa, tamaño y mtime por
+    archivo. Invalidación por conteo de archivos (factor 2x) y por mtime/size por archivo;
+    expiración automática a 7 días. `SearchOptions.use_index` habilita el índice;
+    `SearchResult.index_used` indica si se usó. Tests: `index_roundtrip_and_validation`,
+    `index_root_mismatch`. Queda pendiente cachear `workspace-tree` y benchmark índice vs recorrido.
 
 - [ ] **F2-04 · L3 + L6 + L11 · Submódulos/LFS, gramáticas y tokenizers**
   - Archivos: `git.rs`, `compress.rs`, `tokens.rs`, `config.rs`.
