@@ -1,0 +1,271 @@
+{
+  "root": "\\\\?\\C:\\Projects\\Rust\\repocontext",
+  "created_at": 1797292084,
+  "files": [
+    {
+      "relative": ".github/workflows/ci.yml",
+      "bytes": 2754,
+      "modified": 1797226247
+    },
+    {
+      "relative": ".gitignore",
+      "bytes": 90,
+      "modified": 1796604987
+    },
+    {
+      "relative": "CHANGELOG.md",
+      "bytes": 16111,
+      "modified": 1797285524
+    },
+    {
+      "relative": "CONTRIBUTING.md",
+      "bytes": 636,
+      "modified": 1796604987
+    },
+    {
+      "relative": "Cargo.lock",
+      "bytes": 70645,
+      "modified": 1797264617
+    },
+    {
+      "relative": "Cargo.toml",
+      "bytes": 1942,
+      "modified": 1797264571
+    },
+    {
+      "relative": "LICENSE-MIT",
+      "bytes": 1081,
+      "modified": 1796604987
+    },
+    {
+      "relative": "LIMITATIONS.md",
+      "bytes": 6160,
+      "modified": 1797260844
+    },
+    {
+      "relative": "README.md",
+      "bytes": 19242,
+      "modified": 1797286697
+    },
+    {
+      "relative": "deny.toml",
+      "bytes": 1065,
+      "modified": 1797285127
+    },
+    {
+      "relative": "docs/ARCHITECTURE.md",
+      "bytes": 2633,
+      "modified": 1796606921
+    },
+    {
+      "relative": "docs/SECURITY.md",
+      "bytes": 5361,
+      "modified": 1797086620
+    },
+    {
+      "relative": "examples/antigravity-mcp_config.json",
+      "bytes": 128,
+      "modified": 1796604987
+    },
+    {
+      "relative": "examples/opencode.json",
+      "bytes": 209,
+      "modified": 1796604987
+    },
+    {
+      "relative": "examples/quickstart.sh",
+      "bytes": 417,
+      "modified": 1796604987
+    },
+    {
+      "relative": "examples/repocontext.toml",
+      "bytes": 285,
+      "modified": 1796604987
+    },
+    {
+      "relative": "odd/tasks/repocontext-hardening.md",
+      "bytes": 51303,
+      "modified": 1797285717
+    },
+    {
+      "relative": "repocontext-cli/Cargo.toml",
+      "bytes": 852,
+      "modified": 1797226541
+    },
+    {
+      "relative": "repocontext-cli/src/main.rs",
+      "bytes": 38688,
+      "modified": 1797291844
+    },
+    {
+      "relative": "repocontext-cli/tests/cli.rs",
+      "bytes": 14438,
+      "modified": 1797266233
+    },
+    {
+      "relative": "repocontext-cli/tests/mcp_stdio.rs",
+      "bytes": 3029,
+      "modified": 1797226803
+    },
+    {
+      "relative": "repocontext-core/Cargo.toml",
+      "bytes": 1571,
+      "modified": 1797282587
+    },
+    {
+      "relative": "repocontext-core/benches/index_search.rs",
+      "bytes": 2870,
+      "modified": 1797282690
+    },
+    {
+      "relative": "repocontext-core/benches/pack.rs",
+      "bytes": 1227,
+      "modified": 1797226803
+    },
+    {
+      "relative": "repocontext-core/src/compress.rs",
+      "bytes": 55452,
+      "modified": 1797271946
+    },
+    {
+      "relative": "repocontext-core/src/config.rs",
+      "bytes": 4909,
+      "modified": 1796604987
+    },
+    {
+      "relative": "repocontext-core/src/error.rs",
+      "bytes": 2948,
+      "modified": 1797284705
+    },
+    {
+      "relative": "repocontext-core/src/format.rs",
+      "bytes": 24984,
+      "modified": 1797291636
+    },
+    {
+      "relative": "repocontext-core/src/git.rs",
+      "bytes": 773,
+      "modified": 1797280170
+    },
+    {
+      "relative": "repocontext-core/src/git/cache.rs",
+      "bytes": 9935,
+      "modified": 1797280164
+    },
+    {
+      "relative": "repocontext-core/src/git/diff.rs",
+      "bytes": 13866,
+      "modified": 1797280143
+    },
+    {
+      "relative": "repocontext-core/src/git/remote.rs",
+      "bytes": 37160,
+      "modified": 1797280130
+    },
+    {
+      "relative": "repocontext-core/src/index.rs",
+      "bytes": 13353,
+      "modified": 1797291920
+    },
+    {
+      "relative": "repocontext-core/src/inspect.rs",
+      "bytes": 34834,
+      "modified": 1797272020
+    },
+    {
+      "relative": "repocontext-core/src/inspect/audit.rs",
+      "bytes": 1531,
+      "modified": 1797261667
+    },
+    {
+      "relative": "repocontext-core/src/inspect/prepare.rs",
+      "bytes": 34289,
+      "modified": 1797283148
+    },
+    {
+      "relative": "repocontext-core/src/inspect/read.rs",
+      "bytes": 12134,
+      "modified": 1797262942
+    },
+    {
+      "relative": "repocontext-core/src/inspect/render.rs",
+      "bytes": 8450,
+      "modified": 1797264826
+    },
+    {
+      "relative": "repocontext-core/src/inspect/search.rs",
+      "bytes": 11165,
+      "modified": 1797291483
+    },
+    {
+      "relative": "repocontext-core/src/lib.rs",
+      "bytes": 1856,
+      "modified": 1797291920
+    },
+    {
+      "relative": "repocontext-core/src/model.rs",
+      "bytes": 13982,
+      "modified": 1797291568
+    },
+    {
+      "relative": "repocontext-core/src/security.rs",
+      "bytes": 31027,
+      "modified": 1797226563
+    },
+    {
+      "relative": "repocontext-core/src/tokens.rs",
+      "bytes": 5077,
+      "modified": 1797283309
+    },
+    {
+      "relative": "repocontext-core/src/walker.rs",
+      "bytes": 19893,
+      "modified": 1797282193
+    },
+    {
+      "relative": "repocontext-core/tests/git_fixtures.rs",
+      "bytes": 5693,
+      "modified": 1797227790
+    },
+    {
+      "relative": "repocontext-core/tests/pack_repository.rs",
+      "bytes": 10046,
+      "modified": 1797087516
+    },
+    {
+      "relative": "repocontext-mcp/Cargo.toml",
+      "bytes": 658,
+      "modified": 1797087842
+    },
+    {
+      "relative": "repocontext-mcp/src/lib.rs",
+      "bytes": 5255,
+      "modified": 1797282501
+    },
+    {
+      "relative": "repocontext-mcp/src/paths.rs",
+      "bytes": 10541,
+      "modified": 1797280331
+    },
+    {
+      "relative": "repocontext-mcp/src/prompts.rs",
+      "bytes": 2196,
+      "modified": 1797280369
+    },
+    {
+      "relative": "repocontext-mcp/src/resources.rs",
+      "bytes": 6377,
+      "modified": 1797282447
+    },
+    {
+      "relative": "repocontext-mcp/src/tools.rs",
+      "bytes": 50229,
+      "modified": 1797291709
+    },
+    {
+      "relative": "rust-toolchain.toml",
+      "bytes": 86,
+      "modified": 1796604987
+    }
+  ]
+}

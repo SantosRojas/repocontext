@@ -82,6 +82,7 @@ fn overhead_per_file(format: OutputFormat) -> usize {
         OutputFormat::Markdown => 128,
         OutputFormat::Text => 96,
         OutputFormat::Json => 256,
+        OutputFormat::Jsonl => 256,
     }
 }
 
@@ -118,6 +119,7 @@ pub(crate) fn write_pack<W: io::Write, F: PackFile>(
         OutputFormat::Markdown => write_markdown(writer, metadata, report, tree, files),
         OutputFormat::Text => write_text(writer, metadata, report, tree, files),
         OutputFormat::Json => write_json(writer, metadata, report, tree, files),
+        OutputFormat::Jsonl => write_jsonl(writer, metadata, report, tree, files),
     }
 }
 
@@ -322,6 +324,60 @@ fn write_json<W: io::Write, F: PackFile>(
         file.release();
     }
     out.write_all(b"\n")
+}
+
+/// Write JSONL (one JSON object per line) for streaming consumption.
+/// Each line is a complete JSON object representing a file.
+fn write_jsonl<W: io::Write, F: PackFile>(
+    out: &mut W,
+    metadata: &RepositoryMetadata,
+    report: &PackReport,
+    tree: &str,
+    files: &mut [F],
+) -> io::Result<()> {
+    // First line: metadata + report + tree (header)
+    let header = JsonlHeader {
+        metadata,
+        report,
+        tree,
+    };
+    serde_json::to_writer(&mut *out, &header).map_err(io::Error::other)?;
+    out.write_all(b"\n")?;
+
+    // Then one line per file
+    for file in files.iter_mut() {
+        let view = file.view();
+        let record = JsonlFileRecord {
+            path: view.path,
+            language: view.language,
+            lines: view.lines,
+            tokens: view.tokens,
+            redacted: view.redacted,
+            content: view.content,
+        };
+        serde_json::to_writer(&mut *out, &record).map_err(io::Error::other)?;
+        out.write_all(b"\n")?;
+        file.release();
+    }
+
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct JsonlHeader<'a> {
+    metadata: &'a RepositoryMetadata,
+    report: &'a PackReport,
+    tree: &'a str,
+}
+
+#[derive(Serialize)]
+struct JsonlFileRecord<'a> {
+    path: &'a str,
+    language: &'a str,
+    lines: usize,
+    tokens: usize,
+    redacted: bool,
+    content: &'a str,
 }
 
 /// Incremental UTF-8 sink so `render` can keep returning a `String` while the

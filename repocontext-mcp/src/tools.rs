@@ -892,6 +892,7 @@ impl McpServer {
             max_scanned_bytes: args.max_scanned_bytes,
             timeout_ms: args.timeout_ms,
             use_index: false,
+            use_cross_session_index: false,
         };
         match tokio::task::spawn_blocking(move || {
             search_repository(&source, args.revision, overrides, options)

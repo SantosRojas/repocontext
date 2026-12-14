@@ -17,6 +17,7 @@ pub enum OutputFormat {
     Markdown,
     Text,
     Json,
+    Jsonl,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -256,6 +257,9 @@ pub struct SearchOptions {
     /// Use the optional on-disk file index instead of walking the repository first.
     #[serde(default)]
     pub use_index: bool,
+    /// Use the cross-session cache index (persisted in user cache dir) for faster repeated scans.
+    #[serde(default)]
+    pub use_cross_session_index: bool,
 }
 
 fn default_search_max_results() -> usize {
@@ -275,6 +279,7 @@ impl Default for SearchOptions {
             max_scanned_bytes: None,
             timeout_ms: None,
             use_index: false,
+            use_cross_session_index: false,
         }
     }
 }

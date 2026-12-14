@@ -183,6 +183,9 @@ struct PackArgs {
     /// Download and include Git LFS file content (requires git-lfs installed). Disabled by default.
     #[arg(long)]
     include_lfs: bool,
+    /// Use the cross-session cache index (persisted in user cache dir) for faster repeated scans.
+    #[arg(long)]
+    use_cross_session_index: bool,
     /// Split output across multiple files on file boundaries, up to N content tokens per part (requires --output).
     #[arg(
         long,
@@ -326,6 +329,9 @@ struct SearchArgs {
     /// Focus keywords (path words, crate/module names) to boost relevance ranking.
     #[arg(long)]
     focus: Option<String>,
+    /// Use the cross-session cache index (persisted in user cache dir) for faster repeated scans.
+    #[arg(long)]
+    use_cross_session_index: bool,
 }
 
 #[derive(Debug, Args)]
@@ -417,6 +423,7 @@ enum FormatArg {
     Md,
     Txt,
     Json,
+    Jsonl,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -455,6 +462,7 @@ impl From<FormatArg> for OutputFormat {
             FormatArg::Md => Self::Markdown,
             FormatArg::Txt => Self::Text,
             FormatArg::Json => Self::Json,
+            FormatArg::Jsonl => Self::Jsonl,
         }
     }
 }
@@ -902,6 +910,7 @@ fn cmd_search(args: SearchArgs) -> anyhow::Result<()> {
             max_scanned_bytes: args.max_scanned_bytes,
             timeout_ms: args.timeout_ms,
             use_index: false,
+            use_cross_session_index: args.use_cross_session_index,
         },
     )
     .context("no se pudo buscar en el repositorio")?;

@@ -1,4 +1,6 @@
 //! Optional on-disk file index for fast repository scans with invalidation.
+//! Supports both per-repo index (`.repocontext.index`) and cross-session
+//! cache index (`~/.cache/repocontext/indexes/<repo-hash>/index.json`).
 
 use std::{
     fs,
@@ -69,12 +71,45 @@ impl FileIndex {
         Ok(Some(index))
     }
 
+    /// Load the index from a custom path (e.g., cross-session cache).
+    pub fn load_from_path(index_path: &Path) -> Result<Option<Self>> {
+        if !index_path.exists() {
+            return Ok(None);
+        }
+
+        let data =
+            fs::read_to_string(index_path).map_err(|e| crate::error::io_error(index_path, e))?;
+        let index: FileIndex = serde_json::from_str(&data)
+            .map_err(|e| Error::Processing(format!("invalid index format: {e}")))?;
+
+        // Check index age
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if now.saturating_sub(index.created_at) > INDEX_MAX_AGE_SECS {
+            return Ok(None);
+        }
+
+        Ok(Some(index))
+    }
+
     /// Save the index to the repository root.
     pub fn save(&self) -> Result<()> {
         let index_path = self.root.join(INDEX_FILE_NAME);
         let data = serde_json::to_string_pretty(self)
             .map_err(|e| Error::Processing(format!("index serialization failed: {e}")))?;
         fs::write(&index_path, data).map_err(|e| crate::error::io_error(&index_path, e))
+    }
+
+    /// Save the index to a custom path (e.g., cross-session cache).
+    pub fn save_to_path(&self, index_path: &Path) -> Result<()> {
+        if let Some(parent) = index_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| crate::error::io_error(parent, e))?;
+        }
+        let data = serde_json::to_string_pretty(self)
+            .map_err(|e| Error::Processing(format!("index serialization failed: {e}")))?;
+        fs::write(index_path, data).map_err(|e| crate::error::io_error(index_path, e))
     }
 
     /// Check if the index is still valid by comparing file metadata.
@@ -129,6 +164,45 @@ impl FileIndex {
                 bytes: f.bytes,
             })
             .collect()
+    }
+}
+
+/// Returns the cross-session cache directory for repository indexes.
+pub fn cross_session_index_dir() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("repocontext")
+        .join("indexes")
+}
+
+/// Computes a stable hash for a repository root path to use as cache directory name.
+fn repo_cache_key(root: &Path) -> String {
+    use blake3::Hasher;
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let path_str = canonical.to_string_lossy();
+    let mut hasher = Hasher::new();
+    hasher.update(path_str.as_bytes());
+    hasher.finalize().to_hex().to_string()
+}
+
+/// Gets the cross-session index path for a repository root.
+pub fn cross_session_index_path(root: &Path) -> PathBuf {
+    cross_session_index_dir()
+        .join(repo_cache_key(root))
+        .join("index.json")
+}
+
+impl FileIndex {
+    /// Load the cross-session index for a repository root.
+    pub fn load_cross_session(root: &Path) -> Result<Option<Self>> {
+        let index_path = cross_session_index_path(root);
+        Self::load_from_path(&index_path)
+    }
+
+    /// Save the index to the cross-session cache.
+    pub fn save_cross_session(&self) -> Result<()> {
+        let index_path = cross_session_index_path(&self.root);
+        self.save_to_path(&index_path)
     }
 }
 
@@ -209,6 +283,9 @@ pub fn build_index(root: &Path, config: &PackConfig) -> Result<FileIndex> {
     // Save the index
     index.save()?;
 
+    // Also save to cross-session cache
+    let _ = index.save_cross_session();
+
     Ok(index)
 }
 
@@ -232,6 +309,39 @@ pub fn get_files_with_index(
     }
 
     // Index not available or invalid, build new one
+    let index = build_index(root, config)?;
+    Ok((index.to_discovered_files(), true))
+}
+
+/// Get the file list for a repository, using the cross-session cache index if available and valid.
+/// Returns (files, index_used).
+pub fn get_files_with_cross_session_index(
+    root: &Path,
+    config: &PackConfig,
+    use_cross_session_index: bool,
+) -> Result<(Vec<crate::walker::DiscoveredFile>, bool)> {
+    if !use_cross_session_index {
+        let (files, _, _) = crate::walker::discover_files(root, config)?;
+        return Ok((files, false));
+    }
+
+    // Try to load cross-session index
+    if let Some(index) = FileIndex::load_cross_session(root)?
+        && index.is_valid(config)?
+    {
+        return Ok((index.to_discovered_files(), true));
+    }
+
+    // Try repo-local index as fallback
+    if let Some(index) = FileIndex::load(root)?
+        && index.is_valid(config)?
+    {
+        // Promote to cross-session cache
+        let _ = index.save_cross_session();
+        return Ok((index.to_discovered_files(), true));
+    }
+
+    // No valid index, build new one
     let index = build_index(root, config)?;
     Ok((index.to_discovered_files(), true))
 }

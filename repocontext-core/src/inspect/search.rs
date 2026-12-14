@@ -7,7 +7,7 @@ use crate::{
     Error, PackMode, PackOverrides, Result, SearchFileCount, SearchMatch, SearchMode,
     SearchOptions, SearchResult,
     git::{RepoSource, resolve_source},
-    index::get_files_with_index,
+    index::{get_files_with_cross_session_index, get_files_with_index},
     security::{SecretScanner, ensure_within_root_canonical, is_sensitive_path},
     walker::DiscoveredFile,
 };
@@ -65,9 +65,17 @@ pub fn search_repository(
         .unwrap_or_default();
     let scanner = SecretScanner::new(&custom_patterns)?;
 
-    // Use index if requested
+    // Use index if requested (priority: cross-session > repo-local > walk)
     let mut warnings = Vec::new();
-    let (files, index_used) = if options.use_index {
+    let (files, index_used) = if options.use_cross_session_index {
+        let (files, used) = get_files_with_cross_session_index(&resolved.path, &effective, true)?;
+        // Apply lockfile filter
+        let files: Vec<DiscoveredFile> = files
+            .into_iter()
+            .filter(|file| !should_skip_lockfile(&file.relative, &effective))
+            .collect();
+        (files, used)
+    } else if options.use_index {
         let (files, used) = get_files_with_index(&resolved.path, &effective, true)?;
         // Apply lockfile filter
         let files: Vec<DiscoveredFile> = files
