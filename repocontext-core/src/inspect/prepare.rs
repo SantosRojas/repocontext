@@ -202,8 +202,8 @@ pub fn prepare_repository(
     }
 
     candidates.sort_by(|a, b| {
-        let score_a = relevance_score(a);
-        let score_b = relevance_score(b);
+        let score_a = relevance_score(a, effective.focus.as_deref());
+        let score_b = relevance_score(b, effective.focus.as_deref());
         score_b.cmp(&score_a)
     });
 
@@ -448,6 +448,7 @@ pub fn merge_overrides_with_project(
         config.changed_since = project.pack.changed_since.clone();
         config.find_renames = project.pack.find_renames;
         config.include_lockfiles = project.pack.include_lockfiles;
+        config.focus = project.pack.focus.clone();
     }
 
     // Apply explicit operator overrides (can raise or lower limits)
@@ -504,6 +505,9 @@ pub fn merge_overrides_with_project(
     }
     if let Some(include_lockfiles) = overrides.include_lockfiles {
         config.include_lockfiles = include_lockfiles;
+    }
+    if let Some(focus) = overrides.focus.as_ref() {
+        config.focus = Some(focus.clone());
     }
     config
 }
@@ -576,6 +580,9 @@ pub fn build_effective_config(
     }
     if let Some(include_lockfiles) = overrides.include_lockfiles {
         config.include_lockfiles = include_lockfiles;
+    }
+    if let Some(focus) = overrides.focus.as_ref() {
+        config.focus = Some(focus.clone());
     }
     config
 }
@@ -661,11 +668,16 @@ pub fn language_from_path(path: &Path) -> String {
     .to_owned()
 }
 
-fn relevance_score(file: &LoadedFile) -> i64 {
-    path_relevance(&file.discovered.relative, &file.language, file.tokens)
+fn relevance_score(file: &LoadedFile, focus: Option<&str>) -> i64 {
+    path_relevance(
+        &file.discovered.relative,
+        &file.language,
+        file.tokens,
+        focus,
+    )
 }
 
-fn path_relevance(path: &str, _language: &str, tokens: usize) -> i64 {
+fn path_relevance(path: &str, _language: &str, tokens: usize, focus: Option<&str>) -> i64 {
     const ROOT_DOCS: &[&str] = &[
         "readme.md",
         "readme.rst",
@@ -779,6 +791,27 @@ fn path_relevance(path: &str, _language: &str, tokens: usize) -> i64 {
     score -= depth * 10;
     if tokens > 0 {
         score += (tokens as i64).min(50);
+    }
+    // Apply focus boost if provided
+    if let Some(focus) = focus {
+        let lower = path.to_lowercase();
+        let focus_lower = focus.to_lowercase();
+        // Split focus into keywords
+        for keyword in focus_lower
+            .split([' ', ',', ':', '/', '\\'])
+            .filter(|s| !s.is_empty())
+        {
+            if lower.contains(keyword) {
+                score += 200;
+            }
+            // Check if the keyword matches a directory name in the path
+            if path
+                .split('/')
+                .any(|segment| segment.to_lowercase() == keyword)
+            {
+                score += 100;
+            }
+        }
     }
     score
 }

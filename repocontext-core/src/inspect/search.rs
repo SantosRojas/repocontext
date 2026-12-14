@@ -248,6 +248,7 @@ pub fn search_repository(
         truncated,
         scan_limited,
         bytes_scanned: scanned_bytes,
+        index_used: false,
         files_scanned,
         files_matched,
         warnings,

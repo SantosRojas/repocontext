@@ -111,6 +111,8 @@ pub struct PackArgs {
     pub include_lockfiles: Option<bool>,
     /// Maximum bytes of the fully rendered document (default 8 MiB, hard cap 32 MiB).
     pub max_total_bytes: Option<u64>,
+    /// Focus keywords (path words, crate/module names) to boost relevance ranking.
+    pub focus: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -127,6 +129,8 @@ pub struct TreeArgs {
     pub deterministic: Option<bool>,
     /// Only include files changed since this Git ref.
     pub changed_since: Option<String>,
+    /// Focus keywords (path words, crate/module names) to boost relevance ranking.
+    pub focus: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -149,6 +153,8 @@ pub struct AuditArgs {
     pub changed_since: Option<String>,
     /// Include lockfiles that are excluded by default.
     pub include_lockfiles: Option<bool>,
+    /// Focus keywords (path words, crate/module names) to boost relevance ranking.
+    pub focus: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -389,6 +395,7 @@ impl McpServer {
             changed_since: args.changed_since,
             find_renames: args.find_renames,
             include_lockfiles: args.include_lockfiles,
+            focus: args.focus,
             ..PackOverrides::default()
         };
         match tokio::task::spawn_blocking(move || {
@@ -479,6 +486,7 @@ impl McpServer {
             include_ignored: Some(false),
             deterministic: args.deterministic,
             changed_since: args.changed_since,
+            focus: args.focus,
             ..PackOverrides::default()
         };
         match tokio::task::spawn_blocking(move || {
@@ -529,6 +537,7 @@ impl McpServer {
             deterministic: args.deterministic,
             changed_since: args.changed_since,
             include_lockfiles: args.include_lockfiles,
+            focus: args.focus,
             ..PackOverrides::default()
         };
         match tokio::task::spawn_blocking(move || {
@@ -882,6 +891,7 @@ impl McpServer {
             offset: args.offset.unwrap_or(0),
             max_scanned_bytes: args.max_scanned_bytes,
             timeout_ms: args.timeout_ms,
+            use_index: false,
         };
         match tokio::task::spawn_blocking(move || {
             search_repository(&source, args.revision, overrides, options)
@@ -1035,6 +1045,7 @@ mod tests {
                 find_renames: None,
                 include_lockfiles: None,
                 max_total_bytes: None,
+                focus: None,
             }))
             .await
             .unwrap();
@@ -1058,6 +1069,7 @@ mod tests {
                 find_renames: None,
                 include_lockfiles: None,
                 max_total_bytes: Some(32 * 1024 * 1024 + 1),
+                focus: None,
             }))
             .await
             .unwrap();
@@ -1081,6 +1093,7 @@ mod tests {
                 find_renames: None,
                 include_lockfiles: None,
                 max_total_bytes: None,
+                focus: None,
             }))
             .await
             .unwrap();

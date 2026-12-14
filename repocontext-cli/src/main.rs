@@ -177,6 +177,9 @@ struct PackArgs {
     /// Include lockfiles (Cargo.lock, package-lock.json, etc.). Excluded by default.
     #[arg(long)]
     include_lockfiles: bool,
+    /// Focus keywords (path words, crate/module names) to boost relevance ranking.
+    #[arg(long)]
+    focus: Option<String>,
     /// Split output across multiple files on file boundaries, up to N content tokens per part (requires --output).
     #[arg(
         long,
@@ -216,6 +219,9 @@ struct TreeArgs {
     /// Filter tree to files changed since this Git revision.
     #[arg(long)]
     changed_since: Option<String>,
+    /// Focus keywords (path words, crate/module names) to boost relevance ranking.
+    #[arg(long)]
+    focus: Option<String>,
     /// Emit JSON instead of plain text.
     #[arg(long)]
     json: bool,
@@ -255,6 +261,9 @@ struct AuditArgs {
     /// Include lockfiles in audit totals.
     #[arg(long)]
     include_lockfiles: bool,
+    /// Focus keywords (path words, crate/module names) to boost relevance ranking.
+    #[arg(long)]
+    focus: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -305,6 +314,9 @@ struct SearchArgs {
     /// Include lockfiles during search.
     #[arg(long)]
     include_lockfiles: bool,
+    /// Focus keywords (path words, crate/module names) to boost relevance ranking.
+    #[arg(long)]
+    focus: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -520,6 +532,7 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
         changed_since: args.changed_since,
         find_renames: args.find_renames.then_some(true),
         include_lockfiles: args.include_lockfiles.then_some(true),
+        focus: args.focus,
     };
     if let Some(max_tokens_per_chunk) = args.split_output {
         let base_path = args
@@ -660,6 +673,7 @@ fn cmd_tree(args: TreeArgs) -> anyhow::Result<()> {
         max_files: args.max_files,
         deterministic: args.deterministic.then_some(true),
         changed_since: args.changed_since,
+        focus: args.focus,
         ..PackOverrides::default()
     };
     let result =
@@ -700,6 +714,7 @@ fn cmd_audit(args: AuditArgs) -> anyhow::Result<()> {
         deterministic: args.deterministic.then_some(true),
         changed_since: args.changed_since,
         include_lockfiles: args.include_lockfiles.then_some(true),
+        focus: args.focus,
         ..PackOverrides::default()
     };
     let mut result =
@@ -874,6 +889,7 @@ fn cmd_search(args: SearchArgs) -> anyhow::Result<()> {
             offset: args.offset,
             max_scanned_bytes: args.max_scanned_bytes,
             timeout_ms: args.timeout_ms,
+            use_index: false,
         },
     )
     .context("no se pudo buscar en el repositorio")?;

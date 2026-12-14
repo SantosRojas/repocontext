@@ -46,6 +46,8 @@ pub struct PackConfig {
     pub find_renames: bool,
     /// Include lockfiles (Cargo.lock, package-lock.json, etc.). Excluded by default to save tokens.
     pub include_lockfiles: bool,
+    /// Optional metadata focus (path words, crate/module names) used to rank files.
+    pub focus: Option<String>,
 }
 
 impl Default for PackConfig {
@@ -69,6 +71,7 @@ impl Default for PackConfig {
             changed_since: None,
             find_renames: false,
             include_lockfiles: false,
+            focus: None,
         }
     }
 }
@@ -100,6 +103,8 @@ pub struct PackOverrides {
     pub changed_since: Option<String>,
     pub find_renames: Option<bool>,
     pub include_lockfiles: Option<bool>,
+    /// Optional metadata focus (path words, crate/module names) used to rank files.
+    pub focus: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -243,6 +248,9 @@ pub struct SearchOptions {
     /// Stop scanning after this many milliseconds (checked between file batches).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// Use the optional on-disk file index instead of walking the repository first.
+    #[serde(default)]
+    pub use_index: bool,
 }
 
 fn default_search_max_results() -> usize {
@@ -261,6 +269,7 @@ impl Default for SearchOptions {
             offset: 0,
             max_scanned_bytes: None,
             timeout_ms: None,
+            use_index: false,
         }
     }
 }
@@ -310,6 +319,9 @@ pub struct SearchResult {
     /// Approximate bytes of file content considered before stopping.
     #[serde(default)]
     pub bytes_scanned: u64,
+    /// True when the optional search index supplied the file list.
+    #[serde(default)]
+    pub index_used: bool,
     pub files_scanned: usize,
     pub files_matched: usize,
     pub warnings: Vec<String>,
