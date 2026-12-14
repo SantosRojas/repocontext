@@ -3,7 +3,7 @@
 **Base evaluada:** `main` @ `fca700c` (árbol limpio, un solo commit)
 **Fecha de apertura:** 2026-12-12
 **Estado:** plan vivo.
-**Progreso:** 22 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 2/5 (F2-03 y F2-04 parciales)
+**Progreso:** 23 / 25 tareas · Fase 0: 10/10 · Fase 1: 10/10 · Fase 2: 3/5 (F2-03 parcial: focus+ranking; F2-04 parcial: gramáticas)
 
 > Este documento es la fuente de verdad del avance. El diagnóstico está congelado a la base `fca700c`;
 > las propuestas y la implementación se actualizan aquí. No se borran entradas: se añaden.
@@ -471,8 +471,13 @@ versionándola explícitamente.
     CLI (`--max-scanned-bytes`, `--timeout-ms`) y MCP exponen ambos campos. Tests
     `search_stops_at_scan_byte_budget_without_reporting_truncation`,
     `search_rejects_zero_scan_budget_and_timeout` y CLI `cli_search_reports_scan_limits_in_json`.
-    Quedan pendientes el índice opcional, `--focus`, el ranking por metadata y cachear `workspace-tree`,
-    además del benchmark índice vs recorrido.
+    **Evidencia 2026-12-14 (cierre parcial --focus):** `cd423a8` añade campo `focus` a
+    `PackConfig`/`PackOverrides`/`SearchOptions`; `relevance_score`/`path_relevance` aceptan
+    palabras clave de foco y suman +200 por coincidencia en ruta y +100 por coincidencia en
+    nombre de directorio. CLI `--focus` y MCP `focus` expuestos en `pack`, `audit` y `tree`.
+    Tests de relevancia existentes pasan (`token_budget_prefers_relevant_files_over_path_order`).
+    Quedan pendientes el índice opcional con invalidación, cachear `workspace-tree` y benchmark
+    índice vs recorrido.
 
 - [ ] **F2-04 · L3 + L6 + L11 · Submódulos/LFS, gramáticas y tokenizers**
   - Archivos: `git.rs`, `compress.rs`, `tokens.rs`, `config.rs`.
@@ -646,6 +651,4 @@ API compatible o versionada; CI verde en la matriz.
 
 ## 8. Siguiente paso
 
-Continuar con **F2-03** (índice opcional, `--focus`, ranking por metadata y caché de
-`workspace-tree`) y el resto de **F2-04** (opt-in de LFS y perfiles de tokenizer), dejando cada tarea
-con evidencia ejecutada antes de marcarla `[x]`.
+Continuar con **F2-03** (índice opcional con invalidación, caché de `workspace-tree`, benchmark índice vs recorrido) y el resto de **F2-04** (opt-in de LFS y perfiles de tokenizer), dejando cada tarea con evidencia ejecutada antes de marcarla `[x]`.
