@@ -47,8 +47,17 @@ const DOWNLOAD_BUFFER_BYTES: usize = 64 * 1024;
 /// Maximum sequence length for the model.
 const MAX_SEQ_LEN: usize = 256;
 
-/// Maximum number of bytes taken from a file as a representative sample.
-const MAX_FILE_SAMPLE_BYTES: usize = 8192;
+/// Approximate byte budget for one embedding chunk (all-MiniLM-L6-v2 truncates at 256 tokens).
+const MAX_CHUNK_BYTES: usize = MAX_SEQ_LEN * 4;
+
+/// Maximum number of evenly spaced chunks embedded and averaged per file.
+const MAX_FILE_CHUNKS: usize = 3;
+
+/// Maximum number of texts sent through the ONNX session in one batch.
+const EMBED_BATCH_SIZE: usize = 16;
+
+/// Cache schema/algorithm version; older caches are ignored and rebuilt.
+const EMBEDDING_CACHE_VERSION: u32 = 2;
 
 /// Timeout for the initial connection while downloading model assets.
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -419,6 +428,80 @@ fn prefix_at_char_boundary(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
+/// Splits text into UTF-8-safe chunks up to `MAX_CHUNK_BYTES`, preferring line boundaries,
+/// and selects at most `max_chunks` evenly spaced chunks (including first and last).
+fn file_chunks(content: &str, max_chunks: usize) -> Vec<&str> {
+    if content.is_empty() || max_chunks == 0 {
+        return Vec::new();
+    }
+    let mut windows = Vec::new();
+    let mut start = 0usize;
+    while start < content.len() {
+        let remaining = &content[start..];
+        let mut len = prefix_at_char_boundary(remaining, MAX_CHUNK_BYTES).len();
+        if start + len < content.len() && len > MAX_CHUNK_BYTES / 2 {
+            if let Some(newline) = remaining[..len].rfind('\n') {
+                if newline > 0 {
+                    len = newline + 1;
+                }
+            }
+        }
+        let end = start + len;
+        windows.push(&content[start..end]);
+        start = end;
+    }
+    if windows.len() <= max_chunks {
+        return windows;
+    }
+    if max_chunks == 1 {
+        return vec![windows[0]];
+    }
+    let last = windows.len() - 1;
+    (0..max_chunks)
+        .map(|index| windows[index * last / (max_chunks - 1)])
+        .collect()
+}
+
+/// Averages L2-normalized chunk embeddings and re-normalizes the result.
+fn average_embeddings(embeddings: &[Vec<f32>]) -> Vec<f32> {
+    let Some(dim) = embeddings
+        .iter()
+        .find(|embedding| !embedding.is_empty())
+        .map(Vec::len)
+    else {
+        return Vec::new();
+    };
+    let mut average = vec![0.0_f32; dim];
+    let mut count = 0_usize;
+    for embedding in embeddings {
+        if embedding.len() != dim {
+            continue;
+        }
+        count += 1;
+        for (slot, value) in average.iter_mut().zip(embedding) {
+            *slot += *value;
+        }
+    }
+    if count == 0 {
+        return Vec::new();
+    }
+    let scale = count as f32;
+    for value in &mut average {
+        *value /= scale;
+    }
+    let norm = average
+        .iter()
+        .map(|value| value * value)
+        .sum::<f32>()
+        .sqrt();
+    if norm > 0.0 {
+        for value in &mut average {
+            *value /= norm;
+        }
+    }
+    average
+}
+
 /// Cached embedding for a single file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedEmbedding {
@@ -435,6 +518,9 @@ pub struct EmbeddingCache {
     pub root: PathBuf,
     pub created_at: u64,
     pub embeddings: Vec<CachedEmbedding>,
+    /// Schema/sample algorithm version; entries from other versions are treated as a miss.
+    #[serde(default)]
+    pub version: u32,
 }
 
 impl EmbeddingCache {
@@ -458,6 +544,9 @@ impl EmbeddingCache {
             fs::read_to_string(&cache_path).map_err(|e| crate::error::io_error(&cache_path, e))?;
         let cache: EmbeddingCache = serde_json::from_str(&data)
             .map_err(|e| Error::Processing(format!("invalid embedding cache format: {e}")))?;
+        if cache.version != EMBEDDING_CACHE_VERSION {
+            return Ok(None);
+        }
 
         // Verify the cache root matches the requested root (canonicalized)
         let canonical_root = root
@@ -668,39 +757,73 @@ impl SemanticEmbedder {
 
     /// Encode a single text into an embedding vector.
     pub fn embed(&mut self, text: &str) -> Result<Vec<f32>> {
-        // Truncate text conservatively at a UTF-8 boundary before tokenizing.
-        let truncated = prefix_at_char_boundary(text, MAX_SEQ_LEN * 4);
+        let mut embeddings = self.embed_batch(&[text])?;
+        embeddings
+            .pop()
+            .ok_or_else(|| Error::Processing("embedding batch returned no result".into()))
+    }
 
-        // Tokenize
-        let encoding = self
-            .tokenizer
-            .encode(truncated, true)
-            .map_err(|e| Error::Processing(format!("tokenization failed: {e}")))?;
+    /// Embed multiple texts in padded ONNX batches, preserving input order.
+    pub fn embed_batch(&mut self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut embeddings = Vec::with_capacity(texts.len());
+        for batch in texts.chunks(EMBED_BATCH_SIZE) {
+            embeddings.extend(self.embed_batch_once(batch)?);
+        }
+        Ok(embeddings)
+    }
 
-        let input_ids = encoding.get_ids();
-        let attention_mask = encoding.get_attention_mask();
+    fn embed_batch_once(&mut self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+        let mut tokenized = Vec::with_capacity(texts.len());
+        let mut max_len = 1usize;
+        for text in texts {
+            // Truncate conservatively at a UTF-8 boundary before tokenizing.
+            let truncated = prefix_at_char_boundary(text, MAX_SEQ_LEN * 4);
+            let encoding = self
+                .tokenizer
+                .encode(truncated, true)
+                .map_err(|e| Error::Processing(format!("tokenization failed: {e}")))?;
+            let mut ids: Vec<i64> = encoding
+                .get_ids()
+                .iter()
+                .take(MAX_SEQ_LEN)
+                .map(|&x| x as i64)
+                .collect();
+            let mut mask: Vec<i64> = encoding
+                .get_attention_mask()
+                .iter()
+                .take(MAX_SEQ_LEN)
+                .map(|&x| x as i64)
+                .collect();
+            if ids.is_empty() {
+                ids.push(0);
+                mask.push(0);
+            }
+            max_len = max_len.max(ids.len());
+            tokenized.push((ids, mask));
+        }
 
-        // Truncate to max sequence length
-        let seq_len = input_ids.len().min(MAX_SEQ_LEN);
-        let input_ids: Vec<i64> = input_ids[..seq_len].iter().map(|&x| x as i64).collect();
-        let attention_mask: Vec<i64> = attention_mask[..seq_len]
-            .iter()
-            .map(|&x| x as i64)
-            .collect();
-        let token_type_ids = vec![0i64; seq_len];
+        let batch_size = tokenized.len();
+        let mut input_ids = vec![0_i64; batch_size * max_len];
+        let mut attention_mask = vec![0_i64; batch_size * max_len];
+        for (index, (ids, mask)) in tokenized.iter().enumerate() {
+            let offset = index * max_len;
+            input_ids[offset..offset + ids.len()].copy_from_slice(ids);
+            attention_mask[offset..offset + mask.len()].copy_from_slice(mask);
+        }
+        let token_type_ids = vec![0_i64; batch_size * max_len];
 
-        // Create input tensors with the actual sequence length (no padding needed).
-        let shape = [1, seq_len as i64];
+        let shape = [batch_size as i64, max_len as i64];
         let input_ids_tensor = Tensor::from_array((shape, input_ids))
             .map_err(|e| Error::Processing(format!("input tensor creation failed: {e}")))?;
-        let attention_mask_tensor =
-            Tensor::from_array((shape, attention_mask.clone())).map_err(|e| {
-                Error::Processing(format!("attention mask tensor creation failed: {e}"))
-            })?;
+        let attention_mask_tensor = Tensor::from_array((shape, attention_mask)).map_err(|e| {
+            Error::Processing(format!("attention mask tensor creation failed: {e}"))
+        })?;
         let token_type_ids_tensor = Tensor::from_array((shape, token_type_ids))
             .map_err(|e| Error::Processing(format!("token type tensor creation failed: {e}")))?;
 
-        // Run inference
         let outputs = self
             .session
             .run(ort::inputs![
@@ -710,54 +833,53 @@ impl SemanticEmbedder {
             ])
             .map_err(|e| Error::Processing(format!("inference failed: {e}")))?;
 
-        // Extract embedding (mean pooling over sequence length)
-        let (shape, data) = outputs["last_hidden_state"]
+        let (output_shape, data) = outputs["last_hidden_state"]
             .try_extract_tensor::<f32>()
             .map_err(|e| Error::Processing(format!("output extraction failed: {e}")))?;
-
-        if shape.len() < 3 {
+        if output_shape.len() < 3 {
             return Err(Error::Processing(format!(
-                "unexpected model output shape: {shape:?}"
+                "unexpected model output shape: {output_shape:?}"
+            )));
+        }
+        let output_batch = output_shape[0] as usize;
+        let output_seq_len = output_shape[1] as usize;
+        let dim = output_shape[2] as usize;
+        if output_batch != batch_size || data.len() < output_batch * output_seq_len * dim {
+            return Err(Error::Processing(format!(
+                "unexpected model output shape: {output_shape:?}"
             )));
         }
 
-        // Mean pooling: [1, seq_len, 384] -> [384], weighted by attention mask.
-        let output_seq_len = shape[1] as usize;
-        let dim = shape[2] as usize;
-
-        let mut embedding = vec![0.0f32; dim];
-        let mut active_tokens = 0usize;
-        for (i, &mask) in attention_mask.iter().take(output_seq_len).enumerate() {
-            if mask == 0 {
-                continue;
+        let mut embeddings = Vec::with_capacity(batch_size);
+        for (index, (_, mask)) in tokenized.iter().enumerate() {
+            // Mean pooling: [seq_len, 384] -> [384], weighted by attention mask.
+            let mut embedding = vec![0.0_f32; dim];
+            let mut active_tokens = 0usize;
+            for (position, &weight) in mask.iter().take(output_seq_len).enumerate() {
+                if weight == 0 {
+                    continue;
+                }
+                active_tokens += 1;
+                let offset = (index * output_seq_len + position) * dim;
+                for (slot, value) in embedding.iter_mut().zip(&data[offset..offset + dim]) {
+                    *slot += *value;
+                }
             }
-            active_tokens += 1;
-            let offset = i * dim;
-            for (j, val) in embedding.iter_mut().enumerate() {
-                *val += data[offset + j];
+            if active_tokens > 0 {
+                let scale = active_tokens as f32;
+                for value in &mut embedding {
+                    *value /= scale;
+                }
             }
-        }
-        if active_tokens == 0 {
-            return Ok(embedding);
-        }
-        for val in &mut embedding {
-            *val /= active_tokens as f32;
-        }
-
-        // L2 normalize
-        let norm: f32 = embedding.iter().map(|x| x * x).sum::<f32>().sqrt();
-        if norm > 0.0 {
-            for x in &mut embedding {
-                *x /= norm;
+            let norm = embedding.iter().map(|x| x * x).sum::<f32>().sqrt();
+            if norm.is_finite() && norm > 0.0 {
+                for value in &mut embedding {
+                    *value /= norm;
+                }
             }
+            embeddings.push(embedding);
         }
-
-        Ok(embedding)
-    }
-
-    /// Embed multiple texts in batch.
-    pub fn embed_batch(&mut self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
-        texts.iter().map(|t| self.embed(t)).collect()
+        Ok(embeddings)
     }
 }
 
@@ -838,11 +960,14 @@ pub fn rerank_by_semantic_similarity(
             .unwrap_or_default()
             .as_secs(),
         embeddings: Vec::new(),
+        version: EMBEDDING_CACHE_VERSION,
     });
 
-    // Compute or retrieve embeddings for the bounded prefix of files
-    let mut scores = Vec::with_capacity(limit);
-    for file in files.iter().take(limit) {
+    // Compute or retrieve embeddings for the bounded prefix of files. Cache hits are
+    // resolved first; missing files are chunked and embedded together in padded batches.
+    let mut embeddings: Vec<Option<Vec<f32>>> = vec![None; limit];
+    let mut pending: Vec<(usize, String, u64, u64, Vec<String>)> = Vec::new();
+    for (index, file) in files.iter().take(limit).enumerate() {
         let canonical = file
             .absolute
             .canonicalize()
@@ -855,17 +980,48 @@ pub fn rerank_by_semantic_similarity(
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0);
 
-        let embedding = if let Some(cached) = cache.get(&file.relative, bytes, modified) {
-            cached.clone()
+        if let Some(cached) = cache.get(&file.relative, bytes, modified) {
+            embeddings[index] = Some(cached.clone());
+            continue;
+        }
+        let content = fs::read_to_string(&canonical).unwrap_or_default();
+        let chunks: Vec<String> = file_chunks(&content, MAX_FILE_CHUNKS)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if chunks.is_empty() {
+            cache.insert(file.relative.clone(), Vec::new(), bytes, modified);
+            embeddings[index] = Some(Vec::new());
         } else {
-            // Read file content and embed a representative UTF-8-safe sample
-            let content = fs::read_to_string(&canonical).unwrap_or_default();
-            let sample = prefix_at_char_boundary(&content, MAX_FILE_SAMPLE_BYTES);
-            let embedding = embedder.embed(sample)?;
-            cache.insert(file.relative.clone(), embedding.clone(), bytes, modified);
-            embedding
-        };
+            pending.push((index, file.relative.clone(), bytes, modified, chunks));
+        }
+    }
 
+    if !pending.is_empty() {
+        let texts: Vec<&str> = pending
+            .iter()
+            .flat_map(|(_, _, _, _, chunks)| chunks.iter().map(String::as_str))
+            .collect();
+        let computed = embedder.embed_batch(&texts)?;
+        drop(texts);
+        let mut offset = 0usize;
+        for (index, relative, bytes, modified, chunks) in pending {
+            let end = offset + chunks.len();
+            if end > computed.len() {
+                return Err(Error::Processing(
+                    "semantic batch returned fewer embeddings than requested".into(),
+                ));
+            }
+            let embedding = average_embeddings(&computed[offset..end]);
+            offset = end;
+            cache.insert(relative, embedding.clone(), bytes, modified);
+            embeddings[index] = Some(embedding);
+        }
+    }
+
+    let mut scores = Vec::with_capacity(limit);
+    for embedding in embeddings {
+        let embedding = embedding.unwrap_or_default();
         scores.push(cosine_similarity(&query_embedding, &embedding));
     }
 
@@ -934,6 +1090,52 @@ mod tests {
     }
 
     #[test]
+    fn file_chunks_selects_evenly_spaced_bounded_windows() {
+        let mut content = String::new();
+        for index in 0..200 {
+            content.push_str(&format!("line {index:03} value = {index};\n"));
+        }
+        let chunks = file_chunks(&content, 3);
+        assert_eq!(chunks.len(), 3);
+        assert!(chunks[0].starts_with("line 000"));
+        assert!(chunks.iter().all(|chunk| chunk.len() <= MAX_CHUNK_BYTES));
+        assert!(chunks.iter().all(|chunk| content.contains(*chunk)));
+        assert_ne!(chunks[0], chunks[1]);
+        assert_ne!(chunks[1], chunks[2]);
+        assert_eq!(file_chunks(&content, 1).len(), 1);
+        assert!(file_chunks("", 3).is_empty());
+    }
+
+    #[test]
+    fn average_embeddings_normalizes_mean_and_handles_empty() {
+        let averaged = average_embeddings(&[vec![1.0, 0.0], vec![0.0, 1.0]]);
+        assert!((averaged[0] - 0.707_106_77).abs() < 1e-5);
+        assert!((averaged[1] - 0.707_106_77).abs() < 1e-5);
+        assert!(average_embeddings(&[]).is_empty());
+        assert!(average_embeddings(&[Vec::new()]).is_empty());
+    }
+
+    #[test]
+    fn embedding_cache_ignores_entries_from_older_versions() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let cache_dir = root.join("embedding-cache");
+        let mut cache = EmbeddingCache {
+            root: root.to_path_buf(),
+            created_at: 0,
+            embeddings: Vec::new(),
+            version: EMBEDDING_CACHE_VERSION - 1,
+        };
+        cache.insert("test.rs".to_string(), vec![1.0], 10, 20);
+        cache.save_to_dir(&cache_dir).unwrap();
+        assert!(
+            EmbeddingCache::load_from_dir(root, &cache_dir)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn embedding_cache_roundtrip_uses_injected_cache_dir() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -946,6 +1148,7 @@ mod tests {
                 .unwrap_or_default()
                 .as_secs(),
             embeddings: vec![],
+            version: EMBEDDING_CACHE_VERSION,
         };
 
         cache.insert("test.rs".to_string(), vec![0.1, 0.2, 0.3], 100, 12345);
@@ -980,6 +1183,7 @@ mod tests {
             root: root.to_path_buf(),
             created_at: 0,
             embeddings: Vec::new(),
+            version: EMBEDDING_CACHE_VERSION,
         };
         cache.insert("live.rs".to_string(), vec![1.0], metadata.len(), modified);
         assert_eq!(cache.retain_valid(root), 0);
