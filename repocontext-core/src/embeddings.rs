@@ -439,12 +439,12 @@ fn file_chunks(content: &str, max_chunks: usize) -> Vec<&str> {
     while start < content.len() {
         let remaining = &content[start..];
         let mut len = prefix_at_char_boundary(remaining, MAX_CHUNK_BYTES).len();
-        if start + len < content.len() && len > MAX_CHUNK_BYTES / 2 {
-            if let Some(newline) = remaining[..len].rfind('\n') {
-                if newline > 0 {
-                    len = newline + 1;
-                }
-            }
+        if start + len < content.len()
+            && len > MAX_CHUNK_BYTES / 2
+            && let Some(newline) = remaining[..len].rfind('\n')
+            && newline > 0
+        {
+            len = newline + 1;
         }
         let end = start + len;
         windows.push(&content[start..end]);
