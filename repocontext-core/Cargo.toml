@@ -48,6 +48,7 @@ url.workspace = true
 ort.workspace = true
 tokenizers.workspace = true
 reqwest.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false }

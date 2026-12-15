@@ -6,6 +6,7 @@
 use std::{
     cmp::Ordering,
     fs,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
     time::{Duration, SystemTime},
@@ -19,6 +20,7 @@ use ort::{
     value::Tensor,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokenizers::Tokenizer;
 
 /// Model file name.
@@ -26,6 +28,21 @@ const MODEL_FILE_NAME: &str = "all-MiniLM-L6-v2.onnx";
 
 /// Tokenizer file name.
 const TOKENIZER_FILE_NAME: &str = "tokenizer.json";
+
+/// Pinned Hugging Face revision so remote updates cannot silently change local code execution.
+/// Revision: 1110a243fdf4706b3f48f1d95db1a4f5529b4d41.
+const MODEL_URL: &str = "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/onnx/model.onnx";
+const TOKENIZER_URL: &str = "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/tokenizer.json";
+const MODEL_SHA256: &str = "6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452";
+const MODEL_SIZE: u64 = 90_405_214;
+const TOKENIZER_SHA256: &str = "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037";
+const TOKENIZER_SIZE: u64 = 466_247;
+
+/// Number of download attempts for transient network/HTTP failures.
+const DOWNLOAD_ATTEMPTS: usize = 3;
+
+/// Streaming buffer size while downloading model assets.
+const DOWNLOAD_BUFFER_BYTES: usize = 64 * 1024;
 
 /// Maximum sequence length for the model.
 const MAX_SEQ_LEN: usize = 256;
@@ -67,6 +84,111 @@ fn repo_cache_key(root: &Path) -> String {
 /// Gets the embedding cache directory for a repository root.
 fn repo_embedding_cache_dir(root: &Path) -> PathBuf {
     embedding_cache_dir().join(repo_cache_key(root))
+}
+
+fn hex_digest(digest: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut output = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(&mut output, "{byte:02x}");
+    }
+    output
+}
+
+/// Verifies both the expected size and SHA-256 of an existing asset before trusting it.
+fn verify_file_sha256(path: &Path, expected_sha256: &str, expected_size: u64) -> Result<bool> {
+    let metadata = fs::metadata(path).map_err(|e| crate::error::io_error(path, e))?;
+    if !metadata.is_file() || metadata.len() != expected_size {
+        return Ok(false);
+    }
+    let mut file = fs::File::open(path).map_err(|e| crate::error::io_error(path, e))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; DOWNLOAD_BUFFER_BYTES];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|e| crate::error::io_error(path, e))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let actual = hex_digest(&hasher.finalize());
+    Ok(actual.eq_ignore_ascii_case(expected_sha256))
+}
+
+/// Downloads one asset attempt directly to a temporary file while hashing it, then renames it.
+fn download_once(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    dest: &Path,
+    expected_sha256: &str,
+    expected_size: u64,
+) -> Result<()> {
+    let mut response = client
+        .get(url)
+        .send()
+        .map_err(|e| Error::Processing(format!("download failed ({url}): {e}")))?;
+    if !response.status().is_success() {
+        return Err(Error::Processing(format!(
+            "download failed ({url}): HTTP {}",
+            response.status()
+        )));
+    }
+
+    let mut tmp_name = dest
+        .file_name()
+        .map(std::ffi::OsString::from)
+        .unwrap_or_default();
+    tmp_name.push(format!(".download-{}", std::process::id()));
+    let tmp = dest.with_file_name(tmp_name);
+    let result = (|| {
+        let mut file = fs::File::create(&tmp).map_err(|e| crate::error::io_error(&tmp, e))?;
+        let mut hasher = Sha256::new();
+        let mut total = 0_u64;
+        let mut buffer = [0u8; DOWNLOAD_BUFFER_BYTES];
+        loop {
+            let read = response
+                .read(&mut buffer)
+                .map_err(|e| Error::Processing(format!("read response failed ({url}): {e}")))?;
+            if read == 0 {
+                break;
+            }
+            total = total.saturating_add(read as u64);
+            if total > expected_size {
+                return Err(Error::Processing(format!(
+                    "download failed ({url}): size mismatch (got more than {expected_size} bytes)"
+                )));
+            }
+            hasher.update(&buffer[..read]);
+            file.write_all(&buffer[..read])
+                .map_err(|e| crate::error::io_error(&tmp, e))?;
+        }
+        if total != expected_size {
+            return Err(Error::Processing(format!(
+                "download failed ({url}): size mismatch (got {total}, expected {expected_size})"
+            )));
+        }
+        let actual = hex_digest(&hasher.finalize());
+        if !actual.eq_ignore_ascii_case(expected_sha256) {
+            return Err(Error::Processing(format!(
+                "download failed ({url}): checksum mismatch (got {actual}, expected {expected_sha256})"
+            )));
+        }
+        file.flush().map_err(|e| crate::error::io_error(&tmp, e))?;
+        file.sync_all()
+            .map_err(|e| crate::error::io_error(&tmp, e))?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&tmp, dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(crate::error::io_error(dest, error));
+    }
+    Ok(())
 }
 
 /// Writes a file atomically via a sibling temporary file and rename.
@@ -219,59 +341,88 @@ impl SemanticEmbedder {
         Ok(Self { session, tokenizer })
     }
 
-    /// Get or download the ONNX model file.
+    /// Get or download the ONNX model file, verifying its pinned revision and checksum.
     fn ensure_model_file() -> Result<PathBuf> {
-        let cache_dir = embedding_cache_dir();
-        let model_path = cache_dir.join(MODEL_FILE_NAME);
-        if model_path.exists() {
-            return Ok(model_path);
-        }
-
-        fs::create_dir_all(&cache_dir).map_err(|e| crate::error::io_error(&cache_dir, e))?;
-
-        // Download model from Hugging Face (~90 MB)
-        let url = "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/onnx/model.onnx";
-        Self::download_file(url, &model_path)?;
-        Ok(model_path)
+        Self::ensure_asset(
+            MODEL_FILE_NAME,
+            MODEL_URL,
+            MODEL_SHA256,
+            MODEL_SIZE,
+            "model",
+        )
     }
 
-    /// Get or download the tokenizer file.
+    /// Get or download the tokenizer file, verifying its pinned revision and checksum.
     fn ensure_tokenizer_file() -> Result<PathBuf> {
+        Self::ensure_asset(
+            TOKENIZER_FILE_NAME,
+            TOKENIZER_URL,
+            TOKENIZER_SHA256,
+            TOKENIZER_SIZE,
+            "tokenizer",
+        )
+    }
+
+    fn ensure_asset(
+        file_name: &str,
+        url: &str,
+        expected_sha256: &str,
+        expected_size: u64,
+        label: &str,
+    ) -> Result<PathBuf> {
         let cache_dir = embedding_cache_dir();
-        let tokenizer_path = cache_dir.join(TOKENIZER_FILE_NAME);
-        if tokenizer_path.exists() {
-            return Ok(tokenizer_path);
+        let asset_path = cache_dir.join(file_name);
+        if asset_path.exists() {
+            if verify_file_sha256(&asset_path, expected_sha256, expected_size)? {
+                return Ok(asset_path);
+            }
+            // Corrupt or tampered cache entry: remove it and re-download from the pinned URL.
+            let _ = fs::remove_file(&asset_path);
         }
 
         fs::create_dir_all(&cache_dir).map_err(|e| crate::error::io_error(&cache_dir, e))?;
-
-        // Download tokenizer from Hugging Face (~466 KB)
-        let url = "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/tokenizer.json";
-        Self::download_file(url, &tokenizer_path)?;
-        Ok(tokenizer_path)
+        Self::download_asset(url, &asset_path, expected_sha256, expected_size, label)?;
+        Ok(asset_path)
     }
 
-    /// Download a file from a URL with connect/overall timeouts and atomic write.
-    fn download_file(url: &str, dest: &Path) -> Result<()> {
+    fn download_asset(
+        url: &str,
+        dest: &Path,
+        expected_sha256: &str,
+        expected_size: u64,
+        label: &str,
+    ) -> Result<()> {
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
             .timeout(DOWNLOAD_TIMEOUT)
             .build()
             .map_err(|e| Error::Processing(format!("download client failed ({url}): {e}")))?;
-        let response = client
-            .get(url)
-            .send()
-            .map_err(|e| Error::Processing(format!("download failed ({url}): {e}")))?;
-        if !response.status().is_success() {
-            return Err(Error::Processing(format!(
-                "download failed ({url}): HTTP {}",
-                response.status()
-            )));
+        let mut last_error = None;
+        for attempt in 1..=DOWNLOAD_ATTEMPTS {
+            match download_once(&client, url, dest, expected_sha256, expected_size) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    let message = error.to_string();
+                    let fatal = message.contains("checksum")
+                        || message.contains("size mismatch")
+                        || message.contains("HTTP 4");
+                    last_error = Some(error);
+                    if fatal || attempt == DOWNLOAD_ATTEMPTS {
+                        break;
+                    }
+                    tracing::warn!(
+                        error = %message,
+                        attempt,
+                        label,
+                        "model asset download failed; retrying"
+                    );
+                    std::thread::sleep(Duration::from_millis(200 * attempt as u64));
+                }
+            }
         }
-        let bytes = response
-            .bytes()
-            .map_err(|e| Error::Processing(format!("read response failed ({url}): {e}")))?;
-        write_atomic(dest, &bytes)
+        Err(last_error.unwrap_or_else(|| {
+            Error::Processing(format!("download failed ({url}): no attempts made"))
+        }))
     }
 
     /// Encode a single text into an embedding vector.
@@ -564,5 +715,96 @@ mod tests {
         );
         assert_eq!(loaded.get("test.rs", 101, 12345), None); // different bytes
         assert_eq!(loaded.get("test.rs", 100, 12346), None); // different modified
+    }
+
+    fn serve_responses(responses: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::Write as _;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request);
+                stream.write_all(&response).unwrap();
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://{address}/asset"), handle)
+    }
+
+    fn http_ok(body: &[u8]) -> Vec<u8> {
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        response
+    }
+
+    #[test]
+    fn verify_file_sha256_checks_size_and_digest() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("asset.bin");
+        fs::write(&path, b"hello world").unwrap();
+        let digest = Sha256::digest(b"hello world");
+        let expected = hex_digest(&digest);
+        assert!(verify_file_sha256(&path, &expected, 11).unwrap());
+        assert!(!verify_file_sha256(&path, &expected, 12).unwrap());
+        assert!(!verify_file_sha256(&path, &"0".repeat(64), 11).unwrap());
+    }
+
+    #[test]
+    fn download_once_streams_to_atomic_file_and_verifies_checksum() {
+        let body = b"streamed model asset bytes";
+        let expected = hex_digest(&Sha256::digest(body));
+        let (url, handle) = serve_responses(vec![http_ok(body)]);
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("model.bin");
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        download_once(&client, &url, &dest, &expected, body.len() as u64).unwrap();
+        handle.join().unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        assert!(verify_file_sha256(&dest, &expected, body.len() as u64).unwrap());
+    }
+
+    #[test]
+    fn download_asset_retries_transient_http_failures() {
+        let body = b"retry works";
+        let expected = hex_digest(&Sha256::digest(body));
+        let server_error =
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec();
+        let (url, handle) = serve_responses(vec![server_error, http_ok(body)]);
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("model.bin");
+        SemanticEmbedder::download_asset(&url, &dest, &expected, body.len() as u64, "test")
+            .unwrap();
+        handle.join().unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+    }
+
+    #[test]
+    fn download_once_rejects_checksum_mismatch_and_cleans_temp_file() {
+        let body = b"tampered bytes";
+        let (url, handle) = serve_responses(vec![http_ok(body)]);
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("model.bin");
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let error =
+            download_once(&client, &url, &dest, &"0".repeat(64), body.len() as u64).unwrap_err();
+        handle.join().unwrap();
+        assert!(error.to_string().contains("checksum"));
+        assert!(!dest.exists());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     }
 }
