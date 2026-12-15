@@ -429,6 +429,32 @@ fn cli_search_reports_scan_limits_in_json() {
 }
 
 #[test]
+fn cli_tree_semantic_failure_falls_back_with_warning() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("auth.rs"), "pub fn verify_password() {}\n").unwrap();
+    let cache_blocker = tempfile::NamedTempFile::new().unwrap();
+
+    let output = bin()
+        .arg("tree")
+        .arg(repo.path())
+        .args(["--semantic", "--json"])
+        .env("REPOCONTEXT_EMBEDDINGS_DIR", cache_blocker.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(parsed["file_count"], 1);
+    let warnings = parsed["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|warning| warning
+            .as_str()
+            .unwrap()
+            .contains("reranking semántico falló")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
 fn cli_pack_semantic_failure_falls_back_with_report_warning() {
     let repo = tempfile::tempdir().unwrap();
     fs::write(

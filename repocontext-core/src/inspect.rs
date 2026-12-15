@@ -9,6 +9,7 @@ use crate::{
     DiffResult, Error, FileEntry, FileList, OutlineBatchResult, PackConfig, PackMode,
     PackOverrides, PackResult, ProjectTree, Result, SplitMetric, SplitPackResult, SymbolOutline,
     compress::extract_symbols_outline,
+    embeddings::rerank_by_semantic_similarity,
     git::{RepoSource, collect_git_diff, resolve_source},
     security::{
         SecretScanner, ensure_within_root, ensure_within_root_canonical, is_sensitive_path,
@@ -245,8 +246,17 @@ fn get_project_tree_inner(
     let operator_explicit_includes =
         matches!(&input, ConfigInput::Overrides(o) if o.include_patterns.is_some());
     let effective = input.resolve(project_config.as_ref())?;
-    let (files, warnings, _sensitive) =
+    let (mut files, mut warnings, _sensitive) =
         discover_filtered_files(&resolved.path, &effective, operator_explicit_includes)?;
+    if effective.semantic && !files.is_empty() {
+        let query = effective.focus.as_deref().unwrap_or("important code");
+        let max_embed = files.len().min(100);
+        if let Err(error) =
+            rerank_by_semantic_similarity(&mut files, query, &resolved.path, &effective, max_embed)
+        {
+            warnings.push(format!("reranking semántico falló: {error}"));
+        }
+    }
     let total_bytes = files
         .iter()
         .fold(0_u64, |total, file| total.saturating_add(file.bytes));
