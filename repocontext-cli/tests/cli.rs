@@ -337,27 +337,33 @@ fn cache_info_reports_quota_and_gc_is_safe_on_empty_cache() {
     // Redirect the cache into a tempdir so the test never touches the user cache.
     let cache = tempfile::tempdir().unwrap();
 
+    let embeddings = cache.path().join("embeddings");
     let info = bin()
         .args(["cache", "info"])
         .env("LOCALAPPDATA", cache.path())
         .env("XDG_CACHE_HOME", cache.path())
+        .env("REPOCONTEXT_EMBEDDINGS_DIR", &embeddings)
         .output()
         .unwrap();
     assert!(info.status.success(), "{info:?}");
     let text = String::from_utf8_lossy(&info.stdout);
     assert!(text.contains("Quota:"), "{text}");
     assert!(text.contains("Mirrors: 0"), "{text}");
+    assert!(text.contains("Embedding caches: 0"), "{text}");
+    assert!(text.contains("Model assets: 0 bytes"), "{text}");
 
     let gc = bin()
         .args(["cache", "gc"])
         .env("LOCALAPPDATA", cache.path())
         .env("XDG_CACHE_HOME", cache.path())
+        .env("REPOCONTEXT_EMBEDDINGS_DIR", &embeddings)
         .output()
         .unwrap();
     assert!(gc.status.success(), "{gc:?}");
     let text = String::from_utf8_lossy(&gc.stdout);
     assert!(text.contains("cuota"), "{text}");
     assert!(text.contains("0.00 MiB liberados"), "{text}");
+    assert!(text.contains("Embeddings ajustados"), "{text}");
 }
 
 #[test]

@@ -56,6 +56,19 @@ const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Timeout for completing a model asset download (~90 MB model on slow links).
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// Default quota for per-repository embedding vector caches (256 MiB); model assets
+/// are accounted separately. Overridable with `REPOCONTEXT_EMBEDDINGS_MAX_BYTES`; `0` disables.
+const DEFAULT_EMBEDDINGS_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Computes a stable hash for a repository root path to use as cache directory name.
+fn repo_cache_key(root: &Path) -> String {
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let path_str = canonical.to_string_lossy();
+    let mut hasher = Hasher::new();
+    hasher.update(path_str.as_bytes());
+    hasher.finalize().to_hex().to_string()
+}
+
 /// Cache directory for embeddings and model assets.
 ///
 /// Can be overridden with `REPOCONTEXT_EMBEDDINGS_DIR` to relocate the cache or point to a
@@ -72,18 +85,202 @@ fn embedding_cache_dir() -> PathBuf {
         .join("embeddings")
 }
 
-/// Computes a stable hash for a repository root path to use as cache directory name.
-fn repo_cache_key(root: &Path) -> String {
-    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let path_str = canonical.to_string_lossy();
-    let mut hasher = Hasher::new();
-    hasher.update(path_str.as_bytes());
-    hasher.finalize().to_hex().to_string()
-}
-
 /// Gets the embedding cache directory for a repository root.
 fn repo_embedding_cache_dir(root: &Path) -> PathBuf {
     embedding_cache_dir().join(repo_cache_key(root))
+}
+
+/// Returns the configured embedding cache quota in bytes (`0` means unlimited).
+pub fn embedding_cache_quota_bytes() -> u64 {
+    match std::env::var("REPOCONTEXT_EMBEDDINGS_MAX_BYTES") {
+        Ok(raw) => raw
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(DEFAULT_EMBEDDINGS_MAX_BYTES),
+        Err(_) => DEFAULT_EMBEDDINGS_MAX_BYTES,
+    }
+}
+
+/// Summary of cached embedding vectors and separately stored model assets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingCacheStats {
+    pub directory: PathBuf,
+    pub repo_count: usize,
+    pub total_bytes: u64,
+    pub quota_bytes: u64,
+    pub model_assets_bytes: u64,
+}
+
+fn directory_size_bytes(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0_u64;
+    for entry in entries.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.is_dir() {
+            total = total.saturating_add(directory_size_bytes(&entry.path()));
+        } else {
+            total = total.saturating_add(metadata.len());
+        }
+    }
+    total
+}
+
+fn used_marker_path(dir: &Path) -> PathBuf {
+    dir.join(".used")
+}
+
+fn touch_used_marker(dir: &Path) {
+    let timestamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let _ = fs::write(used_marker_path(dir), timestamp.to_string());
+}
+
+fn read_used_marker(dir: &Path) -> u64 {
+    if let Ok(text) = fs::read_to_string(used_marker_path(dir))
+        && let Ok(value) = text.trim().parse::<u64>()
+    {
+        return value;
+    }
+    let metadata = fs::metadata(dir.join("embeddings.json")).ok();
+    metadata
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn embedding_cache_stats_in(base_dir: &Path) -> Result<EmbeddingCacheStats> {
+    let quota_bytes = embedding_cache_quota_bytes();
+    let mut repo_count = 0_usize;
+    let mut total_bytes = 0_u64;
+    let mut model_assets_bytes = 0_u64;
+    if let Ok(entries) = fs::read_dir(base_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_dir() {
+                let cache_file = path.join("embeddings.json");
+                if let Ok(cache_meta) = fs::metadata(&cache_file)
+                    && cache_meta.is_file()
+                {
+                    repo_count += 1;
+                    total_bytes = total_bytes.saturating_add(cache_meta.len());
+                }
+            } else if metadata.is_file()
+                && path
+                    .file_name()
+                    .is_some_and(|name| name == MODEL_FILE_NAME || name == TOKENIZER_FILE_NAME)
+            {
+                model_assets_bytes = model_assets_bytes.saturating_add(metadata.len());
+            }
+        }
+    }
+    Ok(EmbeddingCacheStats {
+        directory: base_dir.to_path_buf(),
+        repo_count,
+        total_bytes,
+        quota_bytes,
+        model_assets_bytes,
+    })
+}
+
+/// Inspects the local embedding cache without mutating it.
+pub fn embedding_cache_stats() -> Result<EmbeddingCacheStats> {
+    embedding_cache_stats_in(&embedding_cache_dir())
+}
+
+/// Evicts the least-recently-used repository embedding caches and removes orphan cache
+/// directories until the vector cache fits its quota. Model assets are not evicted here.
+/// Returns the number of bytes freed.
+pub fn enforce_embedding_cache_quota() -> Result<u64> {
+    enforce_embedding_cache_quota_in(&embedding_cache_dir(), embedding_cache_quota_bytes(), None)
+}
+
+fn enforce_embedding_cache_quota_in(
+    base_dir: &Path,
+    quota_bytes: u64,
+    keep_dir: Option<&Path>,
+) -> Result<u64> {
+    let Ok(entries) = fs::read_dir(base_dir) else {
+        return Ok(0);
+    };
+    let mut freed = 0_u64;
+    let mut repo_dirs: Vec<(PathBuf, u64, u64)> = Vec::new(); // (path, bytes, used)
+    let keep_canonical = keep_dir.and_then(|dir| dir.canonicalize().ok());
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+        let cache_file = path.join("embeddings.json");
+        if let Ok(cache_meta) = fs::metadata(&cache_file)
+            && cache_meta.is_file()
+        {
+            let used = read_used_marker(&path);
+            repo_dirs.push((path, cache_meta.len(), used));
+        } else {
+            // Orphan hash directory left by an interrupted/manual deletion.
+            let orphan_size = directory_size_bytes(&path);
+            if fs::remove_dir_all(&path).is_ok() {
+                freed = freed.saturating_add(orphan_size);
+            }
+        }
+    }
+
+    if quota_bytes > 0 {
+        let mut total: u64 = repo_dirs.iter().map(|(_, bytes, _)| *bytes).sum();
+        repo_dirs.sort_by_key(|(_, _, used)| *used);
+        for (path, bytes, _) in repo_dirs {
+            if total <= quota_bytes {
+                break;
+            }
+            let is_kept = keep_canonical
+                .as_ref()
+                .and_then(|keep| path.canonicalize().ok().map(|current| &current == keep))
+                .unwrap_or(false);
+            if is_kept {
+                continue;
+            }
+            if fs::remove_dir_all(&path).is_ok() {
+                total = total.saturating_sub(bytes);
+                freed = freed.saturating_add(bytes);
+            }
+        }
+    }
+    Ok(freed)
+}
+
+/// Removes all cached embedding vectors and model assets, returning the previous stats.
+pub fn clear_embedding_cache() -> Result<EmbeddingCacheStats> {
+    clear_embedding_cache_in(&embedding_cache_dir())
+}
+
+fn clear_embedding_cache_in(base_dir: &Path) -> Result<EmbeddingCacheStats> {
+    let previous = embedding_cache_stats_in(base_dir)?;
+    if let Ok(entries) = fs::read_dir(base_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(metadata) = entry.metadata() {
+                if metadata.is_dir() {
+                    let _ = fs::remove_dir_all(&path);
+                } else {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
+    Ok(previous)
 }
 
 fn hex_digest(digest: &[u8]) -> String {
@@ -244,7 +441,11 @@ impl EmbeddingCache {
     /// Load the embedding cache from the repository's cross-session cache directory.
     pub fn load(root: &Path) -> Result<Option<Self>> {
         let cache_dir = repo_embedding_cache_dir(root);
-        Self::load_from_dir(root, &cache_dir)
+        let cache = Self::load_from_dir(root, &cache_dir)?;
+        if cache.is_some() {
+            touch_used_marker(&cache_dir);
+        }
+        Ok(cache)
     }
 
     fn load_from_dir(root: &Path, cache_dir: &Path) -> Result<Option<Self>> {
@@ -270,10 +471,50 @@ impl EmbeddingCache {
         Ok(Some(cache))
     }
 
-    /// Save the embedding cache to the cross-session cache directory.
+    /// Save the embedding cache to the cross-session cache directory and apply the cache quota.
     pub fn save(&self) -> Result<()> {
         let cache_dir = repo_embedding_cache_dir(&self.root);
-        self.save_to_dir(&cache_dir)
+        self.save_to_dir(&cache_dir)?;
+        touch_used_marker(&cache_dir);
+        if let Some(base_dir) = cache_dir.parent()
+            && let Err(error) = enforce_embedding_cache_quota_in(
+                base_dir,
+                embedding_cache_quota_bytes(),
+                Some(&cache_dir),
+            )
+        {
+            tracing::warn!(%error, "failed to enforce embedding cache quota");
+        }
+        Ok(())
+    }
+
+    /// Drops cached entries whose files were deleted, changed, or moved outside the root.
+    pub fn retain_valid(&mut self, root: &Path) -> usize {
+        let before = self.embeddings.len();
+        self.embeddings.retain(|entry| {
+            let relative = Path::new(&entry.relative);
+            if relative.is_absolute()
+                || relative
+                    .components()
+                    .any(|component| !matches!(component, std::path::Component::Normal(_)))
+            {
+                return false;
+            }
+            let Ok(metadata) = fs::metadata(root.join(relative)) else {
+                return false;
+            };
+            if !metadata.is_file() || metadata.len() != entry.bytes {
+                return false;
+            }
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos() as u64)
+                .unwrap_or(0);
+            modified == entry.modified
+        });
+        before.saturating_sub(self.embeddings.len())
     }
 
     fn save_to_dir(&self, cache_dir: &Path) -> Result<()> {
@@ -628,6 +869,11 @@ pub fn rerank_by_semantic_similarity(
         scores.push(cosine_similarity(&query_embedding, &embedding));
     }
 
+    // Drop entries for deleted/stale files before saving so caches do not grow forever.
+    let pruned = cache.retain_valid(root);
+    if pruned > 0 {
+        tracing::debug!(pruned, "pruned stale embedding cache entries");
+    }
     // Save updated cache (best-effort)
     if let Err(error) = cache.save() {
         tracing::warn!(%error, "failed to save embedding cache");
@@ -715,6 +961,106 @@ mod tests {
         );
         assert_eq!(loaded.get("test.rs", 101, 12345), None); // different bytes
         assert_eq!(loaded.get("test.rs", 100, 12346), None); // different modified
+    }
+
+    #[test]
+    fn retain_valid_drops_deleted_changed_and_unsafe_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let live = root.join("live.rs");
+        fs::write(&live, b"live").unwrap();
+        let metadata = fs::metadata(&live).unwrap();
+        let modified = metadata
+            .modified()
+            .unwrap()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        let mut cache = EmbeddingCache {
+            root: root.to_path_buf(),
+            created_at: 0,
+            embeddings: Vec::new(),
+        };
+        cache.insert("live.rs".to_string(), vec![1.0], metadata.len(), modified);
+        assert_eq!(cache.retain_valid(root), 0);
+        assert_eq!(cache.embeddings.len(), 1);
+
+        // Changed content invalidates the entry.
+        fs::write(&live, b"changed").unwrap();
+        assert_eq!(cache.retain_valid(root), 1);
+        assert!(cache.embeddings.is_empty());
+
+        // Deleted file and traversal paths are also dropped.
+        cache.embeddings = vec![
+            CachedEmbedding {
+                relative: "gone.rs".into(),
+                bytes: 1,
+                modified: 0,
+                embedding: vec![1.0],
+            },
+            CachedEmbedding {
+                relative: "../escape.rs".into(),
+                bytes: 1,
+                modified: 0,
+                embedding: vec![1.0],
+            },
+        ];
+        assert_eq!(cache.retain_valid(root), 2);
+    }
+
+    #[test]
+    fn enforce_embedding_cache_quota_evicts_oldest_and_removes_orphans() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let make_repo = |name: &str, used: u64| {
+            let dir = base.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("embeddings.json"), vec![b'x'; 100]).unwrap();
+            fs::write(used_marker_path(&dir), used.to_string()).unwrap();
+            dir
+        };
+        let oldest = make_repo("oldest", 10);
+        let middle = make_repo("middle", 20);
+        let newest = make_repo("newest", 30);
+        let orphan = base.join("orphan");
+        fs::create_dir_all(&orphan).unwrap();
+        fs::write(orphan.join("scratch.bin"), vec![b'y'; 50]).unwrap();
+
+        // 300-byte cache over a 200-byte quota: oldest repo and orphan are removed.
+        let freed = enforce_embedding_cache_quota_in(base, 200, None).unwrap();
+        assert_eq!(freed, 150);
+        assert!(!oldest.exists());
+        assert!(!orphan.exists());
+        assert!(middle.exists());
+        assert!(newest.exists());
+
+        // The kept repository survives even if it is the oldest: the newer one is evicted.
+        let freed = enforce_embedding_cache_quota_in(base, 100, Some(&middle)).unwrap();
+        assert_eq!(freed, 100);
+        assert!(middle.exists());
+        assert!(!newest.exists());
+    }
+
+    #[test]
+    fn cache_stats_and_clear_report_repo_and_model_assets() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("embeddings.json"), b"12345").unwrap();
+        fs::write(base.join(MODEL_FILE_NAME), b"model").unwrap();
+        fs::write(base.join(TOKENIZER_FILE_NAME), b"tok").unwrap();
+        fs::create_dir_all(base.join("orphan")).unwrap();
+
+        let stats = embedding_cache_stats_in(base).unwrap();
+        assert_eq!(stats.repo_count, 1);
+        assert_eq!(stats.total_bytes, 5);
+        assert_eq!(stats.model_assets_bytes, 8);
+
+        // Clearing removes everything including model assets and orphans.
+        let removed = clear_embedding_cache_in(base).unwrap();
+        assert_eq!(removed.repo_count, 1);
+        assert_eq!(fs::read_dir(base).unwrap().count(), 0);
     }
 
     fn serve_responses(responses: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<()>) {

@@ -13,7 +13,8 @@ use anyhow::Context;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use repocontext_core::{
     OutputFormat, PackMode, PackOverrides, PackReport, SearchMode, SearchOptions, SplitMetric,
-    audit_repository_with_overrides, clear_git_cache, diff_repository, enforce_git_cache_quota,
+    audit_repository_with_overrides, clear_embedding_cache, clear_git_cache, diff_repository,
+    embedding_cache_stats, enforce_embedding_cache_quota, enforce_git_cache_quota,
     get_project_tree_with_overrides, git_cache_stats, is_exact_tokenizer, list_repository_files,
     outline_file, outline_repository, pack_repository_split_with_metric,
     pack_repository_with_overrides, read_file_range, read_filtered_file, relativize_to_root,
@@ -400,11 +401,11 @@ struct CacheArgs {
 
 #[derive(Debug, Subcommand)]
 enum CacheAction {
-    /// Show the Git mirror cache location, mirror count, disk usage, and quota.
+    /// Show Git mirror and embedding cache locations, counts, disk usage, and quotas.
     Info,
-    /// Evict least-recently-used mirrors until the cache fits its quota.
+    /// Evict least-recently-used mirrors/embeddings until caches fit their quotas.
     Gc,
-    /// Remove all cached bare Git mirrors.
+    /// Remove all cached Git mirrors, embeddings, and model assets.
     Clean,
 }
 
@@ -1038,39 +1039,60 @@ fn cmd_cache(args: CacheArgs) -> anyhow::Result<()> {
     match args.action {
         CacheAction::Info => {
             let stats = git_cache_stats()?;
-            let quota = if stats.quota_bytes == 0 {
-                "unlimited".to_owned()
-            } else {
-                format!("{:.2} MiB", stats.quota_bytes as f64 / (1024.0 * 1024.0))
+            let embeddings = embedding_cache_stats()?;
+            let format_quota = |quota_bytes: u64| {
+                if quota_bytes == 0 {
+                    "unlimited".to_owned()
+                } else {
+                    format!("{:.2} MiB", quota_bytes as f64 / (1024.0 * 1024.0))
+                }
             };
             let msg = format!(
-                "Cache dir: {}\nMirrors: {}\nSize: {} bytes ({:.2} MiB)\nQuota: {}\n",
+                "Cache dir: {}\nMirrors: {}\nSize: {} bytes ({:.2} MiB)\nQuota: {}\nEmbeddings dir: {}\nEmbedding caches: {}\nEmbeddings size: {} bytes ({:.2} MiB)\nEmbeddings quota: {}\nModel assets: {} bytes ({:.2} MiB)\n",
                 stats.directory.display(),
                 stats.mirror_count,
                 stats.total_bytes,
                 stats.total_bytes as f64 / (1024.0 * 1024.0),
-                quota
+                format_quota(stats.quota_bytes),
+                embeddings.directory.display(),
+                embeddings.repo_count,
+                embeddings.total_bytes,
+                embeddings.total_bytes as f64 / (1024.0 * 1024.0),
+                format_quota(embeddings.quota_bytes),
+                embeddings.model_assets_bytes,
+                embeddings.model_assets_bytes as f64 / (1024.0 * 1024.0),
             );
             write_stdout(msg.as_bytes())?;
         }
         CacheAction::Gc => {
             let freed = enforce_git_cache_quota()?;
             let stats = git_cache_stats()?;
+            let freed_embeddings = enforce_embedding_cache_quota()?;
+            let embedding_stats = embedding_cache_stats()?;
             let msg = format!(
-                "Caché ajustada a la cuota: {:.2} MiB liberados ({} mirrors, {:.2} MiB en uso)\n",
+                "Caché ajustada a la cuota: {:.2} MiB liberados ({} mirrors, {:.2} MiB en uso)\nEmbeddings ajustados a la cuota: {:.2} MiB liberados ({} caches, {:.2} MiB en uso)\n",
                 freed as f64 / (1024.0 * 1024.0),
                 stats.mirror_count,
-                stats.total_bytes as f64 / (1024.0 * 1024.0)
+                stats.total_bytes as f64 / (1024.0 * 1024.0),
+                freed_embeddings as f64 / (1024.0 * 1024.0),
+                embedding_stats.repo_count,
+                embedding_stats.total_bytes as f64 / (1024.0 * 1024.0),
             );
             write_stdout(msg.as_bytes())?;
         }
         CacheAction::Clean => {
             let removed = clear_git_cache()?;
+            let removed_embeddings = clear_embedding_cache()?;
+            let freed_embeddings = removed_embeddings
+                .total_bytes
+                .saturating_add(removed_embeddings.model_assets_bytes);
             let msg = format!(
-                "Caché eliminada: {} ({} mirrors, {:.2} MiB liberados)\n",
+                "Caché eliminada: {} ({} mirrors, {:.2} MiB liberados)\nEmbeddings eliminados: {} caches, {:.2} MiB liberados\n",
                 removed.directory.display(),
                 removed.mirror_count,
-                removed.total_bytes as f64 / (1024.0 * 1024.0)
+                removed.total_bytes as f64 / (1024.0 * 1024.0),
+                removed_embeddings.repo_count,
+                freed_embeddings as f64 / (1024.0 * 1024.0),
             );
             write_stdout(msg.as_bytes())?;
         }
