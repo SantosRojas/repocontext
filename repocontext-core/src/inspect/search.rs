@@ -98,13 +98,13 @@ pub fn search_repository(
     // Semantic reranking: re-rank files by semantic similarity to query
     let mut files = files;
     if options.semantic && !files.is_empty() {
-        let top_k = files.len().min(100); // Limit reranking to top 100 files for performance
+        let max_embed = files.len().min(100); // Bound embedding work to the first 100 files
         if let Err(e) = rerank_by_semantic_similarity(
             &mut files,
             &options.query,
             &resolved.path,
             &effective,
-            top_k,
+            max_embed,
         ) {
             warnings.push(format!("reranking semántico falló: {e}"));
         }

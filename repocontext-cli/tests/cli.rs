@@ -427,3 +427,41 @@ fn cli_search_reports_scan_limits_in_json() {
     assert_eq!(parsed["bytes_scanned"], 0);
     assert_eq!(parsed["matches"].as_array().unwrap().len(), 0);
 }
+
+#[test]
+fn cli_pack_semantic_failure_falls_back_with_report_warning() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(
+        repo.path().join("auth.rs"),
+        "pub fn verify_password(password: &str) -> bool { password == \"secret\" }\n",
+    )
+    .unwrap();
+    // Pointing the embedding cache at a regular file makes model loading fail immediately,
+    // without touching the network or the user cache.
+    let cache_blocker = tempfile::NamedTempFile::new().unwrap();
+
+    let output = bin()
+        .arg("pack")
+        .arg(repo.path())
+        .args([
+            "--semantic",
+            "--format",
+            "json",
+            "--deterministic",
+            "--quiet",
+        ])
+        .env("REPOCONTEXT_EMBEDDINGS_DIR", cache_blocker.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(parsed["report"]["included_files"], 1);
+    let warnings = parsed["report"]["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|warning| warning
+            .as_str()
+            .unwrap()
+            .contains("reranking semántico falló")),
+        "{warnings:?}"
+    );
+}

@@ -209,6 +209,7 @@ pub fn prepare_repository(
     });
 
     // Semantic reranking: re-rank candidates by semantic similarity to focus/query
+    let mut semantic_warning: Option<String> = None;
     if effective.semantic && !candidates.is_empty() {
         // Convert LoadedFile to DiscoveredFile for reranking
         let mut discovered_candidates: Vec<DiscoveredFile> =
@@ -225,8 +226,8 @@ pub fn prepare_repository(
             &effective,
             top_k,
         ) {
-            // Log warning but continue without semantic reranking
-            eprintln!("Warning: semantic reranking failed: {e}");
+            // Record a report warning and continue without semantic reranking
+            semantic_warning = Some(format!("reranking semántico falló: {e}"));
         } else {
             // Reorder candidates to match reranked order
             let reranked_order: std::collections::HashMap<_, _> = discovered_candidates
@@ -261,6 +262,9 @@ pub fn prepare_repository(
         ..PackReport::default()
     };
     report.warnings.extend(walk_warnings.into_iter().take(128));
+    if let Some(warning) = semantic_warning {
+        push_report_warning(&mut report.warnings, warning);
+    }
 
     if resolved.path.join(".gitmodules").is_file() {
         push_report_warning(
@@ -490,7 +494,9 @@ pub fn merge_overrides_with_project(
         config.include_lockfiles = project.pack.include_lockfiles;
         config.focus = project.pack.focus.clone();
         config.include_lfs = project.pack.include_lfs;
-        config.semantic = project.pack.semantic;
+        // `semantic` is intentionally operator-only: an untrusted repository config must not
+        // trigger a ~90 MB model download or ONNX execution. It is enabled via CLI/MCP/API
+        // overrides only.
     }
 
     // Apply explicit operator overrides (can raise or lower limits)
@@ -1100,7 +1106,18 @@ mod tests {
 
         let merged = merge_overrides_with_project(&PackOverrides::default(), Some(&project));
         assert!(merged.include_lfs);
-        assert!(merged.semantic);
+        // Project config cannot enable semantic mode; only operator overrides can.
+        assert!(!merged.semantic);
+
+        let enabled = merge_overrides_with_project(
+            &PackOverrides {
+                semantic: Some(true),
+                ..PackOverrides::default()
+            },
+            Some(&project),
+        );
+        assert!(enabled.include_lfs);
+        assert!(enabled.semantic);
 
         let overridden = merge_overrides_with_project(
             &PackOverrides {
