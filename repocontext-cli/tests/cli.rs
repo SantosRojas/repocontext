@@ -366,25 +366,31 @@ fn cache_info_reports_quota_and_gc_is_safe_on_empty_cache() {
     let cache = tempfile::tempdir().unwrap();
 
     let embeddings = cache.path().join("embeddings");
+    let git_cache = cache.path().join("git-mirrors");
+
+    // Use JSON output to avoid Windows dirs::cache_dir() not respecting env vars.
     let info = bin()
-        .args(["cache", "info"])
+        .args(["cache", "info", "--json"])
         .env("LOCALAPPDATA", cache.path())
         .env("XDG_CACHE_HOME", cache.path())
         .env("REPOCONTEXT_EMBEDDINGS_DIR", &embeddings)
+        .env("REPOCONTEXT_GIT_CACHE_DIR", &git_cache)
         .output()
         .unwrap();
     assert!(info.status.success(), "{info:?}");
-    let text = String::from_utf8_lossy(&info.stdout);
-    assert!(text.contains("Quota:"), "{text}");
-    assert!(text.contains("Mirrors: 0"), "{text}");
-    assert!(text.contains("Embedding caches: 0"), "{text}");
-    assert!(text.contains("Model assets: 0 bytes"), "{text}");
+    let json: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+    assert_eq!(json["git"]["mirror_count"], 0);
+    assert_eq!(json["git"]["total_bytes"], 0);
+    assert_eq!(json["embeddings"]["repo_count"], 0);
+    assert_eq!(json["embeddings"]["total_bytes"], 0);
+    assert_eq!(json["embeddings"]["model_assets_bytes"], 0);
 
     let gc = bin()
         .args(["cache", "gc"])
         .env("LOCALAPPDATA", cache.path())
         .env("XDG_CACHE_HOME", cache.path())
         .env("REPOCONTEXT_EMBEDDINGS_DIR", &embeddings)
+        .env("REPOCONTEXT_GIT_CACHE_DIR", &git_cache)
         .output()
         .unwrap();
     assert!(gc.status.success(), "{gc:?}");

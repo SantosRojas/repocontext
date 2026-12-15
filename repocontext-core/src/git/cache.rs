@@ -25,7 +25,15 @@ pub struct GitCacheStats {
 }
 
 /// Returns the user-scoped directory where bare Git mirrors are cached.
+///
+/// Can be overridden with `REPOCONTEXT_GIT_CACHE_DIR` to relocate the cache or point to a
+/// pre-populated offline directory.
 pub fn git_cache_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("REPOCONTEXT_GIT_CACHE_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
+    }
     dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("repocontext")
