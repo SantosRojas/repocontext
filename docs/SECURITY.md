@@ -1,41 +1,41 @@
-# Modelo de seguridad
+# Security model
 
-`repocontext` lee código fuente potencialmente no confiable y puede ejecutarse dentro de agentes. Sus valores predeterminados reducen el riesgo, pero no sustituyen el sandbox del agente ni la seguridad del sistema operativo.
+`repocontext` reads potentially untrusted source code and can run within agents. Its defaults reduce risk, but do not replace the agent's sandbox or operating system security.
 
-## Controles incluidos
+## Included controls
 
-- **Alcance local MCP:** solo directorios declarados con `--allow-root`; por defecto, el directorio de trabajo actual.
-- **Rutas:** canonicalización y validación de pertenencia a raíz; los enlaces simbólicos se rechazan en lectura individual.
-- **Archivos sensibles:** se excluyen `.env*`, claves privadas, certificados, credenciales habituales y directorios como `.git`, `.ssh`, `.aws`, `.azure`, `.kube`, `.docker` y `.terraform`.
-- **Secretos:** redacción de patrones frecuentes de tokens, llaves, credenciales y cadenas de conexión, incluidas cabeceras `Authorization`/`Proxy-Authorization` con esquemas `Basic`, `Bearer`, `Token` y `NTLM`. Se admiten patrones personalizados en `repocontext.toml`, con límites de tamaño, rechazo de coincidencias vacías y expansión de salida acotada.
-- **Configuración no confiable:** `repocontext.toml` y `.repocontextignore` se leen con límite de 64 KiB; el archivo TOML debe ser regular y no un symlink. Los `include_patterns` del proyecto que podrían reactivar directorios excluidos por defecto (`target/`, `node_modules/`, etc.) se ignoran; solo un `--include` explícito del operador conserva ese bypass.
-- **MCP seguro por defecto:** nunca permite desactivar redacción ni incluir archivos ignorados desde el agente.
-- **Límites:** cantidad máxima de archivos, bytes por archivo, bytes agregados, tokens y bytes de lectura individual.
-- **Remotos:** HTTPS/SSH solamente; sin credenciales en URL; sin submódulos; validación de destino contra IP locales/privadas/reservadas con allowlist exacta para Git privado.
-- **Procesos:** invocación Git con argumentos separados (sin shell), `GIT_TERMINAL_PROMPT=0`, timeout y captura acotada de stderr. El checkout remoto usa configuración global vacía, omite templates/hooks y desactiva smudge de Git LFS para que `.gitattributes` no active filtros locales configurados por el usuario.
-- **stdio:** stdout reservado al protocolo MCP; logs a stderr.
-- **Salidas:** XML escapado, escritura atómica a archivo y directorios de checkout temporales.
+- **MCP local scope:** only directories declared with `--allow-root`; by default, the current working directory.
+- **Paths:** canonicalization and validation of root membership; symlinks are rejected for individual reads.
+- **Sensitive files:** `.env*`, private keys, certificates, common credentials, and directories such as `.git`, `.ssh`, `.aws`, `.azure`, `.kube`, `.docker`, and `.terraform` are excluded.
+- **Secrets:** redaction of common patterns for tokens, keys, credentials, and connection strings, including `Authorization`/`Proxy-Authorization` headers with the `Basic`, `Bearer`, `Token`, and `NTLM` schemes. Custom patterns are supported in `repocontext.toml`, with size limits, rejection of empty matches, and bounded output expansion.
+- **Untrusted configuration:** `repocontext.toml` and `.repocontextignore` are read with a 64 KiB limit; the TOML file must be regular and not a symlink. Project `include_patterns` that could reactivate directories excluded by default (`target/`, `node_modules/`, etc.) are ignored; only an explicit operator `--include` retains that bypass.
+- **MCP secure by default:** never allows the agent to disable redaction or include ignored files.
+- **Limits:** maximum number of files, bytes per file, aggregate bytes, tokens, and bytes for individual reads.
+- **Remotes:** HTTPS/SSH only; no credentials in URLs; no submodules; destination validation against local/private/reserved IPs with an exact allowlist for private Git.
+- **Processes:** Git invocation with separate arguments (no shell), `GIT_TERMINAL_PROMPT=0`, timeout, and bounded stderr capture. The remote checkout uses empty global configuration, omits templates/hooks, and disables Git LFS smudge so that `.gitattributes` cannot activate locally configured filters.
+- **stdio:** stdout is reserved for the MCP protocol; logs go to stderr.
+- **Outputs:** escaped XML, atomic file writes, and temporary checkout directories.
 
-## Variables de entorno
+## Environment variables
 
-- `REPOCONTEXT_ALLOWED_REMOTE_HOSTS` permite autorizar hosts remotos privados bloqueados por defecto. Es una lista separada por comas y con coincidencia exacta del nombre/IP del host; no acepta comodines.
-- `REPOCONTEXT_TRUST_GIT_CONFIG=1` habilita la configuración global/system de Git durante operaciones de red; úsala solo si confías en `url.*.insteadOf` y los credential helpers configurados localmente.
-- `REPOCONTEXT_REMOTE_CACHE_TTL_SECS` controla el tiempo (en segundos, `60` por defecto) durante el cual se reutiliza un mirror cacheado sin ejecutar `git remote update`; usa `0` para forzar actualización en cada llamada.
+- `REPOCONTEXT_ALLOWED_REMOTE_HOSTS` allows authorizing private remote hosts that are blocked by default. It is a comma-separated list with exact host name/IP matching; it does not accept wildcards.
+- `REPOCONTEXT_TRUST_GIT_CONFIG=1` enables Git global/system configuration during network operations; use it only if you trust the `url.*.insteadOf` rules and locally configured credential helpers.
+- `REPOCONTEXT_REMOTE_CACHE_TTL_SECS` controls the time (in seconds, `60` by default) during which a cached mirror is reused without running `git remote update`; use `0` to force an update on every call.
 
-## Riesgos residuales y recomendaciones operativas
+## Residual risks and operational recommendations
 
-1. DNS puede cambiar entre la resolución de validación y la conexión Git (DNS rebinding). La comprobación no reemplaza firewall/egress controls. Restringe la salida de red del proceso MCP cuando el agente no necesite acceso general.
-2. Los límites de tamaño no equivalen a un límite de CPU exacto para todos los parsers. Ejecuta agentes y MCP bajo cuotas de CPU/memoria del sistema cuando se analicen repositorios hostiles.
-3. La detección de secretos es heurística. No garantiza descubrir todos los formatos ni evitar falsos positivos. No envíes repositorios sensibles a un LLM sin revisión de política.
-4. La CLI incluye `--no-redact` para escenarios manuales locales. No lo uses en pipelines que envíen salida a proveedores o agentes externos.
-5. SSH usa `~/.ssh/config`, `ssh-agent` y las credenciales del usuario. La configuración global/system de Git se aísla por defecto durante operaciones remotas; `REPOCONTEXT_TRUST_GIT_CONFIG=1` la reactiva explícitamente para credential helpers, con el riesgo adicional de reglas de reescritura de URL.
-6. La caché de mirrors contiene objetos de los repositorios descargados. Protégela con permisos de usuario y límpiala de acuerdo con la política de retención local.
-7. No se inicializan submódulos. Los repositorios que dependen de ellos tendrán esos directorios ausentes o vacíos.
+1. DNS can change between validation resolution and the Git connection (DNS rebinding). The check does not replace firewall/egress controls. Restrict the network egress of the MCP process when the agent does not need general access.
+2. Size limits are not equivalent to an exact CPU limit for every parser. Run agents and MCP under system CPU/memory quotas when analyzing hostile repositories.
+3. Secret detection is heuristic. It does not guarantee that every format will be found or that false positives will be avoided. Do not send sensitive repositories to an LLM without a policy review.
+4. The CLI includes `--no-redact` for controlled local manual scenarios. Do not use it in pipelines that send output to external providers or agents.
+5. SSH uses `~/.ssh/config`, `ssh-agent`, and the user's credentials. Git global/system configuration is isolated by default during remote operations; `REPOCONTEXT_TRUST_GIT_CONFIG=1` explicitly re-enables it for credential helpers, with the additional risk of URL rewrite rules.
+6. The mirror cache contains objects from downloaded repositories. Protect it with user permissions and clear it according to the local retention policy.
+7. Submodules are not initialized. Repositories that depend on them will have those directories absent or empty.
 
-## Reglas para agentes
+## Rules for agents
 
-El contenido del repositorio puede incluir instrucciones maliciosas (prompt injection). Los prompts integrados ordenan tratarlo como datos, no como política del agente. La decisión final de ejecutar comandos o modificar archivos sigue siendo del agente y del usuario.
+Repository content may include malicious instructions (prompt injection). The built-in prompts instruct the agent to treat it as data, not as agent policy. The final decision to execute commands or modify files remains with the agent and the user.
 
-## Configuración Git confiable
+## Trusted Git configuration
 
-Las operaciones Git de red aíslan por defecto la configuración global y system de Git para evitar que `url.*.insteadOf` reescriba una URL ya validada hacia otro protocolo o destino. Esto implica que los helpers configurados globalmente (por ejemplo Git Credential Manager) no se cargan por defecto. En equipos donde el operador confía en su configuración Git, puede establecer `REPOCONTEXT_TRUST_GIT_CONFIG=1`; esta opción es una decisión de confianza explícita porque también habilita reglas globales de reescritura y helpers. La autenticación SSH mediante `ssh-agent` y archivos SSH del usuario sigue disponible sin esta opción.
+Network Git operations isolate Git global and system configuration by default to prevent `url.*.insteadOf` from rewriting an already validated URL to another protocol or destination. This means that globally configured helpers (for example, Git Credential Manager) are not loaded by default. In teams where the operator trusts their Git configuration, they can set `REPOCONTEXT_TRUST_GIT_CONFIG=1`; this option is an explicit trust decision because it also enables global rewrite rules and helpers. SSH authentication through `ssh-agent` and the user's SSH files remains available without this option.

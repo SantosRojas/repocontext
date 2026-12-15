@@ -1,43 +1,43 @@
 # repocontext
 
-**Motor de contexto de repositorios para LLMs y agentes de programación**, desarrollado en Rust. Combina CLI manual y servidor MCP local para inspeccionar código bajo demanda sin copiar archivos manualmente.
+**Repository context engine for LLMs and coding agents**, developed in Rust. Combines a manual CLI and a local MCP server to inspect code on demand without manually copying files.
 
-- Repositorios locales y remotos Git (HTTPS y SSH).
-- Salida XML, Markdown o texto; modo completo o esqueleto estructural AST.
-- Respeto a `.gitignore`, `.ignore`, reglas Git globales y `.repocontextignore`.
-- Redacción de secretos, exclusión de archivos sensibles, control de symlinks y límites de recursos.
-- Conteo de tokens exacto para perfiles BPE conocidos de OpenAI y estimación explícita para otros modelos.
-- Re-ranking semántico opcional (`--semantic`) con embeddings ONNX locales (`all-MiniLM-L6-v2`).
-- Índice de búsqueda invertido persistente opcional (`--use-index`) basado en trigramas redactados y con invalidación exacta.
-- MCP `stdio`: tools, resources y prompts para Claude Code, OpenCode y Antigravity.
-- Workspace Cargo separado en dominio (`core`), adaptador MCP y CLI.
+- Local and remote Git repositories (HTTPS and SSH).
+- XML, Markdown, or text output; full mode or structural AST skeleton mode.
+- Respects `.gitignore`, `.ignore`, global Git rules, and `.repocontextignore`.
+- Secret redaction, sensitive file exclusion, symlink control, and resource limits.
+- Exact token counts for known OpenAI BPE profiles and explicit estimates for other models.
+- Optional semantic re-ranking (`--semantic`) with local ONNX embeddings (`all-MiniLM-L6-v2`).
+- Optional persistent inverted search index (`--use-index`) based on redacted trigrams with exact invalidation.
+- MCP `stdio`: tools, resources, and prompts for Claude Code, OpenCode, and Antigravity.
+- Separate Cargo workspace for the domain (`core`), MCP adapter, and CLI.
 
-> Estado de entrega: versión funcional (`0.2.0`). Revisa [LIMITATIONS.md](LIMITATIONS.md) y ejecuta el pipeline de validación en tu entorno antes de usarlo con repositorios sensibles o de gran tamaño.
+> Delivery status: functional version (`0.2.0`). Review [LIMITATIONS.md](LIMITATIONS.md) and run the validation pipeline in your environment before using it with sensitive or large repositories.
 
-### Stack principal
+### Main stack
 
-| Área | Dependencia |
+| Area | Dependency |
 |---|---|
-| Protocolo MCP oficial | `rmcp` 3.12.1 |
+| Official MCP protocol | `rmcp` 3.12.1 |
 | CLI | `clap` 4.6.10 |
-| Recorrido e ignore Git | `ignore` 0.4.33 |
-| AST | `tree-sitter` 0.27.2 + 16 lenguajes (Rust, Python, JS/TS/TSX, Go, Java, C#, C/C++, PHP, Ruby, Bash, Kotlin, Swift, Scala) |
-| Conteo BPE | `tiktoken-rs` 0.12.1 |
-| Runtime MCP | `tokio` |
-| Re-ranking semántico | `ort` 2.0.0-rc.15 (ONNX Runtime 1.31 estático), `tokenizers` 0.20, `reqwest` 0.12 (descarga de modelo) |
-| Errores y serialización | `thiserror`, `anyhow`, `serde`, `toml` |
+| Git traversal and ignore rules | `ignore` 0.4.33 |
+| AST | `tree-sitter` 0.27.2 + 16 languages (Rust, Python, JS/TS/TSX, Go, Java, C#, C/C++, PHP, Ruby, Bash, Kotlin, Swift, Scala) |
+| BPE counting | `tiktoken-rs` 0.12.1 |
+| MCP runtime | `tokio` |
+| Semantic re-ranking | `ort` 2.0.0-rc.15 (static ONNX Runtime 1.31), `tokenizers` 0.20, `reqwest` 0.12 (model download) |
+| Errors and serialization | `thiserror`, `anyhow`, `serde`, `toml` |
 
-Las versiones se centralizan en el `Cargo.toml` raíz. El archivo `Cargo.lock` se genera en el primer build y debe incorporarse al repositorio para reproducir exactamente las dependencias resueltas.
+Versions are centralized in the root `Cargo.toml`. The `Cargo.lock` file is generated during the first build and must be committed to the repository to reproduce the exact resolved dependencies.
 
-## 1. Requisitos
+## 1. Requirements
 
-- Rust 1.90 o posterior (edition 2024).
-- Git instalado y accesible por `PATH` para analizar repositorios remotos y obtener metadatos Git.
-- Acceso de red solo cuando se consulta un remoto no almacenado en caché o, con `--semantic`, la primera vez que se descarga el modelo de embeddings (~90 MB desde Hugging Face). El modelo y el tokenizer se guardan en `dirs::cache_dir()/repocontext/embeddings`; puedes cambiar esa ubicación con `REPOCONTEXT_EMBEDDINGS_DIR`.
+- Rust 1.90 or later (edition 2024).
+- Git installed and accessible through `PATH` to analyze remote repositories and retrieve Git metadata.
+- Network access only when querying a remote that is not stored in the cache or, with `--semantic`, the first time the embedding model is downloaded (~90 MB from Hugging Face). The model and tokenizer are stored in `dirs::cache_dir()/repocontext/embeddings`; you can change that location with `REPOCONTEXT_EMBEDDINGS_DIR`.
 
-## 2. Compilar e instalar
+## 2. Build and install
 
-Desde la raíz del proyecto:
+From the project root:
 
 ```bash
 cargo fmt --all
@@ -46,56 +46,56 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build --workspace --release
 ```
 
-El primer `cargo build` resuelve las versiones compatibles y genera `Cargo.lock`; conserva ese archivo en control de versiones para fijar el árbol exacto de dependencias de los despliegues.
+The first `cargo build` resolves compatible versions and generates `Cargo.lock`; keep that file under version control to pin the exact dependency tree for deployments.
 
-Instalar el binario en el entorno de Cargo:
+Install the binary in the Cargo environment:
 
 ```bash
 cargo install --path repocontext-cli
 ```
 
-Para compilar el soporte opcional de portapapeles:
+To build the optional clipboard support:
 
 ```bash
 cargo install --path repocontext-cli --features clipboard
 ```
 
-El binario se llama `repocontext`.
+The binary is named `repocontext`.
 
-## 3. CLI manual
+## 3. Manual CLI
 
-### Empaquetar un proyecto local
+### Pack a local project
 
 ```bash
 repocontext pack . --format xml --output contexto.xml
 ```
 
-El resultado también puede enviarse directamente a stdout y a un pipe:
+The output can also be sent directly to stdout and piped:
 
 ```bash
 repocontext pack ./mi-proyecto --stdout --format md | pbcopy
 repocontext pack ./mi-proyecto --stdout --format txt | xclip -selection clipboard
 ```
 
-En Windows, el pipe puede terminar en `clip.exe`. Para usar el backend integrado del portapapeles, compila con `--features clipboard` y ejecuta `--clipboard`.
+On Windows, the pipe can end in `clip.exe`. To use the built-in clipboard backend, build with `--features clipboard` and run `--clipboard`.
 
-### Empaquetar un remoto público
+### Pack a public remote
 
 ```bash
 repocontext pack https://github.com/owner/repository.git \
   --ref main --mode compressed --format xml --output repository.xml
 ```
 
-### Remotos privados por SSH
+### Private remotes over SSH
 
 ```bash
 repocontext pack git@github.com:empresa/repositorio-privado.git \
   --ref release/2026.12 --format md --output privado.md
 ```
 
-La autenticación SSH se delega a `ssh-agent`, claves y configuración SSH del sistema. Para HTTPS, si necesitas que Git Credential Manager use tu configuración global, habilita explícitamente `REPOCONTEXT_TRUST_GIT_CONFIG=1` en el proceso que ejecuta `repocontext`; esto confía también en reglas Git globales como `url.*.insteadOf`, por lo que úsalo solo con una configuración local confiable. Sin esa opción, se aíslan los archivos globales/system de Git durante las operaciones de red para evitar reescrituras de URL que eludan la validación de destinos. No incluyas contraseñas ni tokens dentro de la URL. El servidor MCP tampoco acepta credenciales embebidas.
+SSH authentication is delegated to `ssh-agent`, keys, and the system's SSH configuration. For HTTPS, if you need Git Credential Manager to use your global configuration, explicitly enable `REPOCONTEXT_TRUST_GIT_CONFIG=1` in the process that runs `repocontext`; this also trusts global Git rules such as `url.*.insteadOf`, so use it only with a trusted local configuration. Without this option, Git global/system files are isolated during network operations to prevent URL rewrites that bypass destination validation. Do not include passwords or tokens in the URL. The MCP server also does not accept embedded credentials.
 
-### Elegir presupuesto, inclusiones y compresión
+### Choose a budget, inclusions, and compression
 
 ```bash
 repocontext pack ./proyecto \
@@ -110,9 +110,9 @@ repocontext pack ./proyecto \
   --format xml --output contexto.xml
 ```
 
-Los valores tienen límites máximos internos. El archivo `repocontext.toml` puede restringirlos todavía más, nunca aumentarlos por encima de los límites que pasó el operador.
+Values have internal maximum limits. The `repocontext.toml` file can restrict them further, but can never raise them above the limits supplied by the operator.
 
-### Inspección, auditoría y lectura segura
+### Inspection, audit, and safe reading
 
 ```bash
 repocontext tree ./proyecto --json
@@ -125,111 +125,111 @@ repocontext cache gc
 repocontext cache clean
 ```
 
-`outline` y `read` operan sobre archivos locales. `tree`, `audit` y `pack` aceptan origen local o remoto.
+`outline` and `read` operate on local files. `tree`, `audit`, and `pack` accept a local or remote source.
 
-`outline` infiere la raíz del repositorio (directorio de trabajo para rutas relativas, o el ancestro más cercano con `repocontext.toml`/`.git` para rutas absolutas), por lo que los patrones personalizados de secretos de `repocontext.toml` se aplican sin necesidad de `--root`.
+`outline` infers the repository root (the working directory for relative paths, or the nearest ancestor containing `repocontext.toml`/`.git` for absolute paths), so custom secret patterns from `repocontext.toml` are applied without requiring `--root`.
 
-Para salidas reproducibles (CI, diffs, caché), añade `--deterministic`: omite `analyzed_at` para que dos ejecuciones con la misma entrada generen bytes idénticos. La etiqueta `source` de un repositorio local se expone de forma relativa (por ejemplo `./mi-proyecto`) para no filtrar rutas absolutas ni nombres de usuario.
+For reproducible output (CI, diffs, cache), add `--deterministic`: it omits `analyzed_at` so that two runs with the same input generate identical bytes. The `source` label for a local repository is exposed as a relative path (for example, `./mi-proyecto`) to avoid leaking absolute paths or usernames.
 
-Los archivos omitidos se listan con su motivo en el reporte (`report.omitted` en la API/JSON de auditoría y `omitted` en el reporte de `pack_repository` de MCP), no solo como un contador.
+Omitted files are listed with their reason in the report (`report.omitted` in the audit API/JSON and `omitted` in the MCP `pack_repository` report), not just as a counter.
 
-Cuando `--max-tokens` es limitado, el presupuesto se asigna por relevancia (manifiestos, README, entrypoints y código fuente antes que tests, vendor, lockfiles y artefactos generados) y la salida se renderiza en orden de ruta para seguir siendo reproducible.
+When `--max-tokens` is limited, the budget is allocated by relevance (manifests, README, entrypoints, and source code before tests, vendor, lockfiles, and generated artifacts), and the output is rendered in path order to remain reproducible.
 
-`--max-tokens` cuenta solo el contenido de los archivos. Para acotar el documento completo (con árbol y marcado), usa `--max-rendered-tokens`; añade `--fail-over-budget` si prefieres que un exceso sea error en lugar de aviso. Con `--split-output`, el valor predeterminado `--split-by content` reparte por tokens de contenido y puede subestimar el overhead de árbol/marcado; `--split-by rendered` mide cada parte ya renderizada (más lento, pero respeta el límite real por parte).
+`--max-tokens` counts only file contents. To limit the complete document (including the tree and markup), use `--max-rendered-tokens`; add `--fail-over-budget` if you prefer an excess to be an error rather than a warning. With `--split-output`, the default `--split-by content` splits by content tokens and can underestimate tree/markup overhead; `--split-by rendered` measures each already-rendered part (slower, but respects the actual per-part limit).
 
-En `--changed-since`, la detección de renames está desactivada por defecto (más rápida y estable); añade `--find-renames` para que Git detecte movimientos. El conjunto devuelto sigue ordenado y un rename aparece como su ruta destino.
+In `--changed-since`, rename detection is disabled by default (faster and more stable); add `--find-renames` to let Git detect moves. The returned set remains ordered, and a rename appears as its destination path.
 
-### Re-ranking semántico opcional
+### Optional semantic re-ranking
 
 ```bash
-# Empaquetar priorizando archivos relacionados con el foco semántico
+# Pack while prioritizing files related to the semantic focus
 repocontext pack ./proyecto --focus "autenticación de usuarios" --semantic --format xml --output contexto.xml
 
-# En búsqueda, ordenar los archivos candidatos antes de aplicar el límite de resultados
+# In search, rank candidate files before applying the result limit
 repocontext search ./proyecto "verificación de contraseña" --semantic
 ```
 
-`--semantic` es un flag booleano (sin valor) y está desactivado por defecto; aplica a `pack`, `audit`, `tree` y `search`. Usa el modelo local `all-MiniLM-L6-v2` (embeddings de 384 dimensiones) mediante ONNX Runtime y:
+`--semantic` is a boolean flag (with no value) and is disabled by default; it applies to `pack`, `audit`, `tree`, and `search`. It uses the local `all-MiniLM-L6-v2` model (384-dimensional embeddings) through ONNX Runtime and:
 
-- Descarga el modelo (~90 MB) y `tokenizer.json` (~466 KB) la primera vez desde una revisión fija de Hugging Face, con timeouts de conexión/descarga, streaming a archivo temporal y escritura atómica. Verifica SHA-256 y tamaño exacto tanto de los archivos en caché como de los descargados; elimina entradas corruptas y reintenta fallos transitorios hasta 3 veces (HTTP 4xx, checksum o tamaño incorrectos son fatales). La caché de embeddings por repositorio se invalida por versión de esquema, ruta, tamaño y mtime en nanosegundos.
-- Embebe como máximo los primeros 100 archivos de cada invocación. Cada archivo se divide en ventanas UTF-8-safe de hasta 1024 bytes respetando límites de línea, se eligen hasta 3 ventanas equiespaciadas (incluida la primera y la última) y se promedian sus embeddings normalizados; la inferencia usa lotes ONNX rellenados de hasta 16 textos. Los archivos no embebidos no se eliminan: se conservan tras los reordenados en su orden original.
-- La caché de vectores por repositorio tiene una cuota predeterminada de 256 MiB, configurable con `REPOCONTEXT_EMBEDDINGS_MAX_BYTES` (bytes; `0` desactiva la cuota). Los assets del modelo se contabilizan por separado. Se aplica evicción LRU con marca `.used`, se podan entradas obsoletas o inválidas antes de guardar y se eliminan directorios huérfanos; `repocontext cache info|gc|clean` informa y gestiona tanto mirrors Git como embeddings y assets del modelo.
-- En `pack`, `audit` y `tree` usa `--focus` como consulta (o `"important code"` si no se indicó foco); en `search` usa la consulta de búsqueda.
-- Si el modelo no puede cargarse o la inferencia falla, continúa con el orden heurístico original y registra un aviso en `report.warnings` (o en los warnings de `search`).
-- En MCP se activa con `"semantic": true` en `pack_repository`, `audit_context_tokens`, `get_project_tree` y `search_repository`.
-- `semantic = true` en `repocontext.toml` se ignora: es una opción solo del operador (CLI/MCP/API) para que un repositorio no confiable no dispare descargas ni ejecución del modelo.
+- Downloads the model (~90 MB) and `tokenizer.json` (~466 KB) the first time from a fixed Hugging Face revision, with connection/download timeouts, streaming to a temporary file, and atomic writes. It verifies the SHA-256 and exact size of both cached and downloaded files; removes corrupt entries and retries transient failures up to 3 times (HTTP 4xx, checksum, or incorrect size errors are fatal). The per-repository embedding cache is invalidated by schema version, path, size, and mtime in nanoseconds.
+- Embeds at most the first 100 files of each invocation. Each file is split into UTF-8-safe windows of up to 1024 bytes while respecting line boundaries; up to 3 evenly spaced windows are selected (including the first and last), and their normalized embeddings are averaged; inference uses padded ONNX batches of up to 16 texts. Non-embedded files are not removed: they remain after the reordered files in their original order.
+- The per-repository vector cache has a default quota of 256 MiB, configurable with `REPOCONTEXT_EMBEDDINGS_MAX_BYTES` (bytes; `0` disables the quota). Model assets are accounted for separately. LRU eviction is applied with a `.used` marker; stale or invalid entries are pruned before saving, and orphaned directories are removed; `repocontext cache info|gc|clean` reports on and manages both Git mirrors and embeddings and model assets.
+- In `pack`, `audit`, and `tree`, uses `--focus` as the query (or `"important code"` if no focus was provided); in `search`, uses the search query.
+- If the model cannot be loaded or inference fails, it continues with the original heuristic order and records a warning in `report.warnings` (or in the `search` warnings).
+- In MCP, it is enabled with `"semantic": true` in `pack_repository`, `audit_context_tokens`, `get_project_tree`, and `search_repository`.
+- `semantic = true` in `repocontext.toml` is ignored: it is an operator-only option (CLI/MCP/API) so that an untrusted repository cannot trigger downloads or model execution.
 
-### Búsqueda, listado, diff y lectura por rangos
+### Search, listing, diff, and range reading
 
 ```bash
-# Búsqueda literal (case-insensitive por defecto) con líneas de contexto
+# Literal search (case-insensitive by default) with context lines
 repocontext search ./mi-proyecto "PaymentService" -C 2
 
-# Listar solo archivos que coinciden (ahorra tokens en repos grandes)
+# List only matching files (saves tokens in large repositories)
 repocontext search ./mi-proyecto "PaymentService" -l
 
-# Búsqueda regex con límite y paginación
+# Regex search with limit and pagination
 repocontext search ./mi-proyecto "fn\s+\w+_async" --regex --max-results 50 --offset 0
 
-# Acotar coste de búsqueda en monorepos
+# Limit search cost in monorepos
 repocontext search ./mi-proyecto "TODO" --max-scanned-bytes 5000000 --timeout-ms 2000
 
-# Acelerar búsquedas literales repetidas con el índice invertido persistente
+# Accelerate repeated literal searches with the persistent inverted index
 repocontext search ./mi-proyecto "PaymentService" --use-index
 repocontext search ./mi-proyecto "PaymentService" --use-cross-session-index
 
-# Listar archivos descubiertos (sin cargar contenido)
+# List discovered files (without loading content)
 repocontext list ./mi-proyecto --limit 500 --changed-since origin/main
 
-# Leer solo el rango de líneas necesario
+# Read only the required line range
 repocontext read-range ./mi-proyecto src/lib.rs --start-line 40 --end-line 80
 
-# Ver cambios Git (archivos y diff unificado redactado)
+# View Git changes (files and redacted unified diff)
 repocontext diff ./mi-proyecto --base origin/main
 ```
 
-`search` devuelve JSON con `path`, `line`, `column`, `before_context`/`after_context` opcionales y texto redactado antes de evaluar el patrón (evitando sondeo de secretos). `--max-scanned-bytes` y `--timeout-ms` detienen el escaneo entre lotes y marcan `scan_limited` (con `bytes_scanned` y un aviso) sin confundirlo con el truncado por `max_results`. `--use-index` usa el índice local de la raíz (`.repocontext.index` y `.repocontext.search-index`, ignorados por el walker) y `--use-cross-session-index` usa la caché de usuario; ambos exponen `index_used` e `index_prefiltered` en el JSON. El índice invertido solo prefiltra consultas literales ASCII de al menos 3 caracteres (las regex, consultas cortas o no ASCII usan el escaneo exacto), se construye sobre contenido ya redactado y solo persiste trigramas hash y metadatos, nunca contenido ni secretos; los candidatos se releen, redactan y evalúan exactamente, conservando presupuestos y timeouts. Se invalida si cambian los archivos, tamaños, mtimes, `max_file_bytes`, patrones personalizados de redacción o el esquema, y caduca a los 7 días. `list` devuelve rutas o JSON con tamaño y lenguaje. `read-range` devuelve la porción solicitada, `total_lines` y `next_start_line` si quedó truncado (máximo 5 000 líneas por llamada). `diff` devuelve la lista de archivos modificados/agregados/eliminados/no rastreados y el parche unificado redactado.
+`search` returns JSON with `path`, `line`, `column`, optional `before_context`/`after_context`, and text redacted before evaluating the pattern (preventing secret probing). `--max-scanned-bytes` and `--timeout-ms` stop the scan between batches and mark `scan_limited` (with `bytes_scanned` and a warning) without confusing it with truncation due to `max_results`. `--use-index` uses the local index at the root (`.repocontext.index` and `.repocontext.search-index`, ignored by the walker), and `--use-cross-session-index` uses the user cache; both expose `index_used` and `index_prefiltered` in the JSON. The inverted index only prefilters literal ASCII queries of at least 3 characters (regexes, short queries, or non-ASCII queries use exact scanning), is built over already-redacted content, and persists only hashed trigrams and metadata, never content or secrets; candidates are reread, redacted, and evaluated exactly, preserving budgets and timeouts. It is invalidated if files, sizes, mtimes, `max_file_bytes`, custom redaction patterns, or the schema change, and expires after 7 days. `list` returns paths or JSON with size and language. `read-range` returns the requested portion, `total_lines`, and `next_start_line` if truncated (maximum 5,000 lines per call). `diff` returns the list of modified/added/deleted/untracked files and the redacted unified patch.
 
-`outline` extrae firmas con rangos de línea (`[Linicio-Lfin]`), campos de structs e interfaces y variantes de enums (en 16 lenguajes vía Tree-sitter) y acepta tanto un archivo como una carpeta; también relativiza la ruta cuando está dentro del repositorio.
+`outline` extracts signatures with line ranges (`[start-end]`), struct and interface fields, and enum variants (in 16 languages via Tree-sitter), and accepts either a file or a directory; it also makes the path relative when it is inside the repository.
 
-### Lockfiles, ignorados y secretos
+### Lockfiles, ignored files, and secrets
 
-- `.gitignore`, `.ignore`, exclusiones Git globales y `.repocontextignore` se aplican por defecto.
-- Los lockfiles (`Cargo.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, etc.) se omiten por defecto en `pack`, `audit` y `search` para no consumir presupuesto de contexto; usa `--include-lockfiles` (o `include_lockfiles = true` en `repocontext.toml` / MCP) para incluirlos.
-- `--include-ignored` permite omitir las reglas de ignorado Git en la CLI manual. Las exclusiones sensibles y los directorios internos siguen bloqueados.
-- Los secretos se redactan por defecto. `--no-redact` solo existe en CLI y debe reservarse para flujos locales controlados.
-- Los archivos `.env` reales se excluyen, pero las plantillas comprometidas `.env.example`, `.env.sample`, `.env.template` y `.env.dist` sí se incluyen por ser seguras y útiles como contexto.
-- MCP siempre mantiene la redacción activada y no permite activar archivos ignorados. Además, limita el tamaño de cada respuesta `pack_repository` con `mcp --max-tokens` y, por defecto, el origen agregado a 8 MiB (`max_total_bytes`, máximo 32 MiB).
+- `.gitignore`, `.ignore`, global Git exclusions, and `.repocontextignore` are applied by default.
+- Lockfiles (`Cargo.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, etc.) are omitted by default from `pack`, `audit`, and `search` to avoid consuming context budget; use `--include-lockfiles` (or `include_lockfiles = true` in `repocontext.toml` / MCP) to include them.
+- `--include-ignored` allows bypassing Git ignore rules in the manual CLI. Sensitive exclusions and internal directories remain blocked.
+- Secrets are redacted by default. `--no-redact` exists only in the CLI and should be reserved for controlled local workflows.
+- Actual `.env` files are excluded, but committed templates `.env.example`, `.env.sample`, `.env.template`, and `.env.dist` are included because they are safe and useful as context.
+- MCP always keeps redaction enabled and cannot enable ignored files. It also limits the size of each `pack_repository` response with `mcp --max-tokens` and, by default, the aggregate source to 8 MiB (`max_total_bytes`, maximum 32 MiB).
 
-## 4. Servidor MCP (stdio)
+## 4. MCP server (stdio)
 
-El transporte predeterminado es `stdio`. No escribe logs en stdout; los diagnósticos van a stderr mediante `tracing`.
+The default transport is `stdio`. It does not write logs to stdout; diagnostics go to stderr through `tracing`.
 
 ```bash
 repocontext mcp --allow-root ./proyecto --max-tokens 20000
 ```
 
-`--max-tokens` limita la salida de cada llamada `pack_repository` (predeterminado **20 000**, compatible con clientes MCP como Claude Code; máximo **500 000**). El agente no puede elevarlo por encima del límite configurado al iniciar el servidor.
+`--max-tokens` limits the output of each `pack_repository` call (default **20,000**, compatible with MCP clients such as Claude Code; maximum **500,000**). The agent cannot raise it above the limit configured when the server starts.
 
-Se pueden declarar varias raíces repitiendo `--allow-root` (se conserva el orden indicado). Si no se indica ninguna, se autoriza únicamente el directorio de trabajo actual. Las rutas locales fuera de esas raíces son rechazadas. Los repositorios remotos se procesan mediante `source` en las tools y se validan por separado.
+Multiple roots can be declared by repeating `--allow-root` (the specified order is preserved). If none are specified, only the current working directory is authorized. Local paths outside those roots are rejected. Remote repositories are processed through `source` in the tools and are validated separately.
 
-### Tools disponibles
+### Available tools
 
-Todas las tools declaran anotaciones MCP de solo lectura (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`).
+All tools declare read-only MCP annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`).
 
-| Tool | Propósito |
+| Tool | Purpose |
 |---|---|
-| `list_roots` | Lista las raíces locales autorizadas (`--allow-root`) en orden y el tope `max_pack_tokens`. |
-| `get_project_tree` | Devuelve árbol y estadísticas ligeras (soporta `changed_since` y `deterministic`), sin contenido. |
-| `list_files` | Lista archivos descubiertos (límite predeterminado 500; soporta `changed_since`). |
-| `search_repository` | Busca texto o regex en modo `content` (con `context_lines` y `offset`), `files_with_matches` o `count`; soporta `use_index`, `use_cross_session_index` y `semantic`. |
-| `extract_symbols_outline` | Extrae símbolos con `[Linicio-Lfin]`, campos y variantes de un archivo o múltiples archivos (local o remoto). |
-| `read_filtered_file` | Lee un archivo local o remoto autorizado con límites y redacción. |
-| `read_file_range` | Lee un rango de líneas acotado (máx. 5 000) con paginación (`next_start_line`), local o remoto. |
-| `read_files` | Lee múltiples archivos o rangos de líneas en una sola llamada (máx. 50 items). |
-| `git_diff` | Devuelve estados de archivos Git y parches unificados acotados y redactados. |
-| `audit_context_tokens` | Ranking por consumo estimado de tokens y lenguaje (soporta `mode`, `changed_since`, `deterministic`, `semantic`). |
-| `pack_repository` | Empaqueta repositorio local/remoto (`xml`/`markdown`/`text`/`json`, `full`/`compressed`, presupuesto, `changed_since`, redacción, `semantic`). Reporta `estimated_tokens` y `rendered_tokens` sin duplicar el texto completo en `structuredContent`. |
+| `list_roots` | Lists the authorized local roots (`--allow-root`) in order and the `max_pack_tokens` limit. |
+| `get_project_tree` | Returns the tree and lightweight statistics (supports `changed_since` and `deterministic`), without content. |
+| `list_files` | Lists discovered files (default limit 500; supports `changed_since`). |
+| `search_repository` | Searches text or regex in `content` mode (with `context_lines` and `offset`), `files_with_matches`, or `count` mode; supports `use_index`, `use_cross_session_index`, and `semantic`. |
+| `extract_symbols_outline` | Extracts symbols with `[start-end]`, fields, and variants from one or more files (local or remote). |
+| `read_filtered_file` | Reads an authorized local or remote file with limits and redaction. |
+| `read_file_range` | Reads a bounded line range (max. 5,000) with pagination (`next_start_line`), local or remote. |
+| `read_files` | Reads multiple files or line ranges in a single call (max. 50 items). |
+| `git_diff` | Returns Git file statuses and bounded, redacted unified patches. |
+| `audit_context_tokens` | Ranks by estimated token consumption and language (supports `mode`, `changed_since`, `deterministic`, `semantic`). |
+| `pack_repository` | Packs a local/remote repository (`xml`/`markdown`/`text`/`json`, `full`/`compressed`, budget, `changed_since`, redaction, `semantic`). Reports `estimated_tokens` and `rendered_tokens` without duplicating the full text in `structuredContent`. |
 
 ### Resources
 
@@ -244,24 +244,24 @@ Todas las tools declaran anotaciones MCP de solo lectura (`readOnlyHint: true`, 
 - `refactor_plan`
 - `security_review`
 
-Los prompts instruyen al agente a distinguir hechos de hipótesis, citar rutas, no copiar secretos y evitar acciones destructivas sin autorización.
+The prompts instruct the agent to distinguish facts from hypotheses, cite paths, avoid copying secrets, and avoid destructive actions without authorization.
 
-## 5. Integración con agentes
+## 5. Agent integration
 
 ### Claude Code
 
-Con el binario instalado y desde la raíz de tu proyecto:
+With the binary installed and from the root of your project:
 
 ```bash
 claude mcp add --transport stdio repocontext -- repocontext mcp --allow-root .
 claude mcp list
 ```
 
-Para autorizar más de una raíz, repite `--allow-root` en el comando configurado.
+To authorize more than one root, repeat `--allow-root` in the configured command.
 
 ### Claude Desktop
 
-Añade el servidor en `claude_desktop_config.json` (Windows: `%APPDATA%\Claude\claude_desktop_config.json`; macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`):
+Add the server to `claude_desktop_config.json` (Windows: `%APPDATA%\Claude\claude_desktop_config.json`; macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`):
 
 ```json
 {
@@ -274,11 +274,11 @@ Añade el servidor en `claude_desktop_config.json` (Windows: `%APPDATA%\Claude\c
 }
 ```
 
-En Linux, coloca el archivo en la ruta de configuración de Claude Desktop correspondiente a tu instalación. Usa rutas absolutas para evitar depender del directorio de trabajo que el cliente MCP herede.
+On Linux, place the file in the Claude Desktop configuration path corresponding to your installation. Use absolute paths to avoid depending on the working directory inherited by the MCP client.
 
 ### OpenCode
 
-Agrega la siguiente entrada en `opencode.json`/`opencode.jsonc` del proyecto. En Windows, usa una ruta absoluta escapando las barras invertidas.
+Add the following entry to the project's `opencode.json`/`opencode.jsonc`. On Windows, use an absolute path with escaped backslashes.
 
 ```json
 {
@@ -297,36 +297,36 @@ Agrega la siguiente entrada en `opencode.json`/`opencode.jsonc` del proyecto. En
 }
 ```
 
-La variable de entorno es opcional; solo se necesita para permitir un Git privado o interno bloqueado por la política de destinos remotos.
+The environment variable is optional; it is only needed to allow a private or internal Git host blocked by the remote destination policy.
 
 ### Antigravity CLI / IDE
 
-Antigravity CLI usa `mcp_config.json` global (`~/.gemini/config/mcp_config.json`) o de workspace (`<workspace>/.agents/mcp_config.json`). Una forma directa de registrar el servidor local es:
+Antigravity CLI uses the global `mcp_config.json` (`~/.gemini/config/mcp_config.json`) or the workspace version (`<workspace>/.agents/mcp_config.json`). A direct way to register the local server is:
 
 ```bash
 agy mcp add repocontext repocontext -- --allow-root .
 agy mcp list
 ```
 
-También puede configurarse manualmente siguiendo la estructura `mcpServers` propia de Antigravity. La configuración global está disponible para otros proyectos; es preferible la configuración de workspace cuando solo debe acceder a un repositorio.
+It can also be configured manually by following Antigravity's own `mcpServers` structure. The global configuration is available to other projects; the workspace configuration is preferable when it should access only one repository.
 
-> Para todas las integraciones, `repocontext` debe estar instalado y localizable por el `PATH` del proceso que arranca el agente. Para depurar, ejecuta `repocontext mcp --allow-root .` directamente: stdout queda reservado al protocolo JSON-RPC.
+> For all integrations, `repocontext` must be installed and discoverable through the `PATH` of the process that starts the agent. For debugging, run `repocontext mcp --allow-root .` directly: stdout is reserved for the JSON-RPC protocol.
 
-## 6. Repositorios remotos y caché
+## 6. Remote repositories and cache
 
-Se aceptan:
+The following are accepted:
 
 - `https://host/owner/repo.git`
 - `ssh://git@host/owner/repo.git`
 - `git@host:owner/repo.git`
 
-Se admite seleccionar una rama, tag o commit mediante `--ref` / `revision`. No se admiten `file://`, `git://`, `ext::` ni contraseñas embebidas.
+Selecting a branch, tag, or commit through `--ref` / `revision` is supported. `file://`, `git://`, `ext::`, and embedded passwords are not supported.
 
-El primer acceso crea un mirror Git en la caché de usuario (`dirs::cache_dir()/repocontext/git-mirrors`) y reutiliza esa copia durante un TTL configurable con `REPOCONTEXT_REMOTE_CACHE_TTL_SECS` (60 segundos por defecto; `0` fuerza refresco en cada llamada) para evitar múltiples `git remote update` seguidos durante una misma sesión de agente. La caché respeta una cuota de bytes con evicción LRU (`REPOCONTEXT_GIT_CACHE_MAX_BYTES`, 2 GiB por defecto; `0` desactiva) que se aplica al reutilizar un mirror o con `repocontext cache gc`. Cada operación usa un checkout temporal aislado que se elimina al terminar. El repositorio fuente no se modifica. Las actualizaciones de caché se serializan mediante bloqueo entre procesos. Si la actualización falla pero ya existe un mirror correcto, se puede utilizar la última copia almacenada; revisa el commit del reporte para confirmar exactamente qué se analizó. Los mirrors completos pueden ser grandes: usa límites de red y almacenamiento en entornos que procesen fuentes no confiables. `repocontext cache info`, `cache gc` y `cache clean` también inspeccionan, ajustan a la cuota LRU (`REPOCONTEXT_EMBEDDINGS_MAX_BYTES`, 256 MiB por defecto para vectores) y purgan las cachés de embeddings y los assets del modelo; los assets se contabilizan aparte de los vectores por repositorio.
+The first access creates a Git mirror in the user cache (`dirs::cache_dir()/repocontext/git-mirrors`) and reuses that copy for a configurable TTL (`REPOCONTEXT_REMOTE_CACHE_TTL_SECS`, 60 seconds by default; `0` forces a refresh on every call) to avoid multiple consecutive `git remote update` operations during the same agent session. The cache respects a byte quota with LRU eviction (`REPOCONTEXT_GIT_CACHE_MAX_BYTES`, 2 GiB by default; `0` disables it), which is applied when reusing a mirror or with `repocontext cache gc`. Each operation uses an isolated temporary checkout that is removed when finished. The source repository is not modified. Cache updates are serialized through an interprocess lock. If an update fails but a valid mirror already exists, the last stored copy can be used; check the commit in the report to confirm exactly what was analyzed. Full mirrors can be large: use network and storage limits in environments that process untrusted sources. `repocontext cache info`, `cache gc`, and `cache clean` also inspect, adjust to the LRU quota (`REPOCONTEXT_EMBEDDINGS_MAX_BYTES`, 256 MiB by default for vectors), and purge the embedding caches and model assets; assets are accounted for separately from per-repository vectors.
 
-### Hosts privados y protección contra SSRF
+### Private hosts and SSRF protection
 
-Por seguridad, los destinos locales, IP privadas/reservadas y nombres locales se bloquean por defecto. Autoriza un host privado explícitamente con:
+For security, local destinations, private/reserved IPs, and local names are blocked by default. Authorize a private host explicitly with:
 
 ```bash
 # Linux/macOS
@@ -336,15 +336,15 @@ export REPOCONTEXT_ALLOWED_REMOTE_HOSTS="git.empresa.local,10.10.20.15"
 $env:REPOCONTEXT_ALLOWED_REMOTE_HOSTS = "git.empresa.local,10.10.20.15"
 ```
 
-La coincidencia es exacta por host. No se almacenan secretos en la configuración del proyecto. Esta comprobación reduce el riesgo de SSRF, pero no reemplaza las políticas de salida de red, firewall ni controles DNS de tu entorno. Para HTTPS privado con Git Credential Manager, configura además `REPOCONTEXT_TRUST_GIT_CONFIG=1` solo cuando confíes en el Git config de esa máquina.
+Matching is exact by host. Secrets are not stored in the project configuration. This check reduces the risk of SSRF, but does not replace your environment's network egress policies, firewall, or DNS controls. For private HTTPS with Git Credential Manager, also configure `REPOCONTEXT_TRUST_GIT_CONFIG=1` only when you trust that machine's Git config.
 
-## 7. Configuración del proyecto
+## 7. Project configuration
 
 ```bash
 repocontext init .
 ```
 
-Crea `repocontext.toml` sin sobrescribir un archivo existente:
+Creates `repocontext.toml` without overwriting an existing file:
 
 ```toml
 [pack]
@@ -362,25 +362,25 @@ exclude_patterns = ["**/*.min.js", "**/*.map", "**/vendor/**"]
 custom_patterns = []
 ```
 
-Perfiles tokenizador documentados: `cl100k_base`, `o200k_base`, `o200k_harmony`, `p50k_base`, `r50k_base`. Para modelos o proveedores sin tokenizador compatible, el motor usa una estimación determinista (no un conteo exacto). Configura `model = "qwen3:14b"`, por ejemplo, para que el reporte identifique el perfil solicitado, aunque el algoritmo seguirá siendo estimado.
+Documented tokenizer profiles: `cl100k_base`, `o200k_base`, `o200k_harmony`, `p50k_base`, `r50k_base`. For models or providers without a compatible tokenizer, the engine uses a deterministic estimate (not an exact count). For example, configure `model = "qwen3:14b"` so that the report identifies the requested profile, although the algorithm will still be estimated.
 
-`.repocontextignore` acepta reglas con sintaxis tipo `.gitignore` (incluso negaciones `!`, coincidencias en subdirectorios, rutas ancladas `/ruta` y directorios `dir/`), hasta 64 KiB y 512 reglas, con comentarios iniciados por `#`.
+`.repocontextignore` accepts rules with `.gitignore`-style syntax (including `!` negations, subdirectory matches, anchored `/path` paths, and `dir/` directories), up to 64 KiB and 512 rules, with comments beginning with `#`.
 
-`repocontext.toml` no puede activar `semantic` (se ignora de forma deliberada): si necesitas re-ranking semántico, pásalo como `--semantic` en CLI, `"semantic": true` en MCP o mediante los overrides de la API. Tampoco puede elevar los límites de recursos.
+`repocontext.toml` cannot enable `semantic` (it is deliberately ignored): if you need semantic re-ranking, pass it as `--semantic` in the CLI, `"semantic": true` in MCP, or through API overrides. It also cannot raise resource limits.
 
-## 8. Diseño y calidad
+## 8. Design and quality
 
 ```text
 repocontext/
 ├── Cargo.toml
 ├── deny.toml
-├── repocontext-core/       # Dominio puro: Git, walker, seguridad, AST, tokens y formato
-├── repocontext-mcp/        # Adaptador rmcp: tools, resources y prompts
-├── repocontext-cli/        # CLI única y arranque MCP
+├── repocontext-core/       # Pure domain: Git, walker, security, AST, tokens, and formatting
+├── repocontext-mcp/        # rmcp adapter: tools, resources, and prompts
+├── repocontext-cli/        # Single CLI and MCP startup
 ├── docs/
 └── examples/
 ```
 
-Las operaciones de filesystem/Git se aíslan en el core. MCP delega tareas de CPU/I/O a `spawn_blocking`; el walker usa `ignore` + paralelismo; el conteo/compresión no requiere servicios externos. El renderer XML escapa el contenido en vez de confiar en CDATA. La salida a archivo de la CLI se escribe mediante un temporal y persistencia atómica.
+Filesystem/Git operations are isolated in the core. MCP delegates CPU/I/O tasks to `spawn_blocking`; the walker uses `ignore` + parallelism; counting/compression does not require external services. The XML renderer escapes content instead of relying on CDATA. The CLI writes file output through a temporary file and atomic persistence.
 
-Consulta [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md) y [LIMITATIONS.md](LIMITATIONS.md).
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), and [LIMITATIONS.md](LIMITATIONS.md).

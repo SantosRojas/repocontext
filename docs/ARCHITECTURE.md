@@ -1,41 +1,41 @@
-# Arquitectura
+# Architecture
 
-## Límites de crates
+## Crate boundaries
 
 ### `repocontext-core`
 
-No depende de `clap` ni de `rmcp`. Contiene:
+Does not depend on `clap` or `rmcp`. It contains:
 
-- Modelos de dominio y configuración (`PackConfig`, `PackReport`, `RepositoryMetadata`).
-- Resolución de origen local/remoto y checkout temporal de Git.
-- Descubrimiento concurrente con `ignore`, globset y `.repocontextignore`.
-- Validación de rutas, exclusión de material sensible y escáner de secretos.
-- Extracción de símbolos Tree-sitter y fallback determinista.
-- Conteo BPE/estimación, selección por presupuesto y renderers XML/Markdown/texto.
+- Domain models and configuration (`PackConfig`, `PackReport`, `RepositoryMetadata`).
+- Local/remote source resolution and temporary Git checkout.
+- Concurrent discovery with `ignore`, globset, and `.repocontextignore`.
+- Path validation, sensitive material exclusion, and the secret scanner.
+- Tree-sitter symbol extraction and deterministic fallback.
+- BPE counting/estimation, budget-based selection, and XML/Markdown/text renderers.
 
 ### `repocontext-mcp`
 
-Adaptador sobre el SDK oficial `rmcp`: publica tools, resources y prompts por `stdio`. No escribe contenido de diagnóstico en stdout. Las llamadas potencialmente largas se delegan a `tokio::task::spawn_blocking`.
+Adapter over the official `rmcp` SDK: publishes tools, resources, and prompts over `stdio`. It does not write diagnostic content to stdout. Potentially long calls are delegated to `tokio::task::spawn_blocking`.
 
 ### `repocontext-cli`
 
-Binario único `repocontext`, con subcomandos `pack`, `tree`, `audit`, `outline`, `read`, `read-range`, `search`, `list`, `diff`, `init`, `cache` y `mcp`. Los logs van a stderr y `pack` reserva stdout para el contenido, permitiendo pipelines.
+Single `repocontext` binary, with `pack`, `tree`, `audit`, `outline`, `read`, `read-range`, `search`, `list`, `diff`, `init`, `cache`, and `mcp` subcommands. Logs go to stderr and `pack` reserves stdout for content, enabling pipelines.
 
-## Flujo de empaquetado
+## Packaging flow
 
-1. Validar la fuente y resolverla como directorio local o remoto Git.
-2. Para un remoto: validar host, obtener/actualizar mirror bajo lock, crear checkout aislado y resolver la referencia solicitada.
-3. Cargar configuración del repositorio. Sus límites solo pueden endurecer los límites entregados por el operador.
-4. Descubrir candidatos respetando ignore rules, patrones y exclusiones seguras.
-5. Reservar el presupuesto de bytes antes de leer; limitar cada lectura al tamaño observado en el recorrido.
-6. Leer y procesar en paralelo: validar ruta, descartar binario/UTF-8 inválido, redactar secretos, comprimir si se solicitó y contar tokens.
-7. Ordenar de forma determinista, seleccionar archivos según el presupuesto de tokens y construir el reporte.
-8. Renderizar el documento y liberar el checkout temporal al salir de alcance.
+1. Validate the source and resolve it as a local directory or remote Git repository.
+2. For a remote: validate the host, obtain/update the mirror under lock, create an isolated checkout, and resolve the requested reference.
+3. Load the repository configuration. Its limits can only tighten the limits supplied by the operator.
+4. Discover candidates while respecting ignore rules, patterns, and safe exclusions.
+5. Reserve the byte budget before reading; limit each read to the size observed during the walk.
+6. Read and process in parallel: validate the path, discard binaries/invalid UTF-8, redact secrets, compress if requested, and count tokens.
+7. Sort deterministically, select files according to the token budget, and build the report.
+8. Render the document and release the temporary checkout when it goes out of scope.
 
-## Decisiones
+## Decisions
 
-- `stdio` es el transporte MCP inicial porque encaja con agentes locales y evita exponer puertos. El proyecto no inicia un servidor HTTP.
-- No se descargan gramáticas Tree-sitter en tiempo de ejecución. Esto evita conectividad implícita y hace reproducible la instalación.
-- Se usa un tokenizer exacto para perfiles BPE conocidos de OpenAI; para otros modelos se prefiere una estimación explícitamente identificada antes que fingir exactitud.
-- El orden de archivos del paquete es estable (orden lexicográfico) para favorecer diffs y cachés de prompt.
-- Los repositorios no se consideran instrucciones confiables: el contenido es contexto no confiable para el agente.
+- `stdio` is the initial MCP transport because it fits local agents and avoids exposing ports. The project does not start an HTTP server.
+- Tree-sitter grammars are not downloaded at runtime. This avoids implicit connectivity and makes installation reproducible.
+- An exact tokenizer is used for known OpenAI BPE profiles; for other models, an explicitly identified estimate is preferred over pretending to be exact.
+- The package's file order is stable (lexicographic order) to support diffs and prompt caches.
+- Repositories are not considered trusted instructions: their content is untrusted context for the agent.
