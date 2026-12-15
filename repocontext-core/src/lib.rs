@@ -37,16 +37,16 @@ pub use index::{
 pub use inspect::{
     audit_repository, audit_repository_with_overrides, diff_repository, get_project_tree,
     get_project_tree_with_overrides, list_repository_files, outline_file, outline_repo_file,
-    outline_repository, pack_repository, pack_repository_split_with_metric,
-    pack_repository_split_with_overrides, pack_repository_with_overrides, read_file_range,
-    read_filtered_file, read_repo_file, read_repo_file_range, read_repo_files_batch,
-    relativize_to_root, search_repository,
+    outline_repository, pack_repository, pack_repository_dry_run,
+    pack_repository_split_with_metric, pack_repository_split_with_overrides,
+    pack_repository_with_overrides, read_file_range, read_filtered_file, read_repo_file,
+    read_repo_file_range, read_repo_files_batch, relativize_to_root, search_repository,
 };
 pub use model::{
     AuditReport, BatchFileItem, BatchFileRequest, BatchReadResult, DiffFileEntry, DiffResult,
-    FileAudit, FileEntry, FileList, FileSlice, OmittedFile, OutlineBatchResult, OutputFormat,
-    PackChunk, PackConfig, PackMode, PackOverrides, PackReport, PackResult, ProjectTree,
-    RepositoryMetadata, SearchFileCount, SearchMatch, SearchMode, SearchOptions, SearchResult,
-    SplitMetric, SplitPackResult, SymbolEntry, SymbolOutline,
+    DryRunResult, FileAudit, FileEntry, FileList, FileSlice, OmittedFile, OutlineBatchResult,
+    OutputFormat, PackChunk, PackConfig, PackMode, PackOverrides, PackReport, PackResult,
+    ProjectTree, RepositoryMetadata, SearchFileCount, SearchMatch, SearchMode, SearchOptions,
+    SearchResult, SplitMetric, SplitPackResult, SymbolEntry, SymbolOutline,
 };
 pub use tokens::is_exact_tokenizer;

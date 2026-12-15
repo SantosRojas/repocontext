@@ -16,7 +16,7 @@ use repocontext_core::{
     audit_repository_with_overrides, clear_embedding_cache, clear_git_cache, diff_repository,
     embedding_cache_stats, enforce_embedding_cache_quota, enforce_git_cache_quota,
     get_project_tree_with_overrides, git_cache_stats, is_exact_tokenizer, list_repository_files,
-    outline_file, outline_repository, pack_repository_split_with_metric,
+    outline_file, outline_repository, pack_repository_dry_run, pack_repository_split_with_metric,
     pack_repository_with_overrides, read_file_range, read_filtered_file, relativize_to_root,
     search_repository, write_default_config,
 };
@@ -218,6 +218,12 @@ struct PackArgs {
     /// Enable semantic reranking using embeddings (downloads the ~90 MB model on first use).
     #[arg(long)]
     semantic: bool,
+    /// Show which files would be selected and their token costs without generating the document.
+    #[arg(long)]
+    dry_run: bool,
+    /// Include selection reason (heuristic rank, semantic score, etc.) for each file in --dry-run output.
+    #[arg(long, requires = "dry_run")]
+    explain: bool,
     /// Split output across multiple files on file boundaries, up to N content tokens per part (requires --output).
     #[arg(
         long,
@@ -582,6 +588,7 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
     // stdout is intentionally the default; this read keeps the explicit --stdout flag
     // available as a documented self-describing option for pipes and scripts.
     let _stdout_requested = args.stdout;
+
     let overrides = PackOverrides {
         mode: args.mode.map(Into::into),
         format: args
@@ -608,6 +615,75 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
         include_lfs: args.include_lfs.then_some(true),
         semantic: args.semantic.then_some(true),
     };
+
+    // Handle --dry-run: run preparation but don't render the document
+    if args.dry_run {
+        let result = pack_repository_dry_run(
+            &args.source.source,
+            args.source.revision,
+            overrides,
+            args.explain,
+        )
+        .context("failed to dry-run pack the repository")?;
+        if args.json {
+            let out = format!("{}\n", serde_json::to_string_pretty(&result)?);
+            write_stdout(out.as_bytes())?;
+        } else {
+            // Human-readable output
+            let token_kind = if is_exact_tokenizer(&result.report.model) {
+                "exact"
+            } else {
+                "estimated"
+            };
+            eprintln!("Repository: {}", result.metadata.name);
+            eprintln!("Source: {}", result.metadata.source);
+            eprintln!(
+                "Commit: {}",
+                result.metadata.commit.unwrap_or_else(|| "unknown".into())
+            );
+            eprintln!("Mode: {:?}", result.metadata.mode);
+            eprintln!("Included files: {}", result.report.included_files);
+            eprintln!("Omitted files: {}", result.report.omitted_files);
+            eprintln!("Redacted files: {}", result.report.redacted_files);
+            eprintln!(
+                "Content tokens: {} ({})",
+                result.report.estimated_tokens, token_kind
+            );
+            eprintln!("Total bytes: {}", result.report.total_bytes);
+            if !result.report.omitted.is_empty() {
+                eprintln!("\nOmitted files (first 20):");
+                for omitted in result.report.omitted.iter().take(20) {
+                    eprintln!("  {} - {}", omitted.path, omitted.reason);
+                }
+                if result.report.omitted.len() > 20 {
+                    eprintln!("  ... and {} more", result.report.omitted.len() - 20);
+                }
+            }
+            if !result.report.files.is_empty() {
+                eprintln!("\nIncluded files (in selection order):");
+                for (idx, file) in result.report.files.iter().enumerate() {
+                    let reason = result
+                        .selection_reasons
+                        .get(idx)
+                        .map(|r| format!(" ({})", r))
+                        .unwrap_or_default();
+                    eprintln!(
+                        "  {:>3}. {:>8} tokens  {:>10} bytes  {}{}",
+                        idx + 1,
+                        file.tokens,
+                        file.bytes,
+                        file.path,
+                        reason
+                    );
+                }
+            }
+            for warning in result.report.warnings.iter().take(20) {
+                eprintln!("Warning: {warning}");
+            }
+        }
+        return Ok(());
+    }
+
     if let Some(max_tokens_per_chunk) = args.split_output {
         let base_path = args
             .output

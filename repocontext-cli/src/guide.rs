@@ -227,7 +227,13 @@ pub const PACK_EXAMPLES: &str = r#"EXAMPLES
   repocontext pack . --include "**/*.rs" --exclude "**/vendor/**"
 
   # AST skeletons instead of full bodies
-  repocontext pack . --mode compressed --format md"#;
+  repocontext pack . --mode compressed --format md
+
+  # Preview which files would be selected and their token costs (no document generated)
+  repocontext pack . --max-tokens 50000 --dry-run
+
+  # Same preview with selection reasons (heuristic rank, semantic score, etc.)
+  repocontext pack . --max-tokens 50000 --dry-run --explain --json"#;
 
 /// Examples shown in `tree --help`.
 pub const TREE_EXAMPLES: &str = r#"EXAMPLES

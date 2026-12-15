@@ -26,10 +26,10 @@ mod search;
 pub use audit::{audit_repository, audit_repository_with_overrides};
 #[allow(unused_imports)]
 pub use prepare::{
-    ConfigInput, LoadedFile, PreparedRepository, build_effective_config, discover_filtered_files,
-    is_binary, is_lfs_pointer, language_from_path, load_project_config_for_walk,
-    metadata_from_resolved, prepare_repository, push_report_warning, relativize_to_root,
-    should_skip_lockfile,
+    ConfigInput, DryRunResult, LoadedFile, PreparedRepository, build_effective_config,
+    discover_filtered_files, is_binary, is_lfs_pointer, language_from_path,
+    load_project_config_for_walk, metadata_from_resolved, pack_repository_dry_run,
+    prepare_repository, push_report_warning, relativize_to_root, should_skip_lockfile,
 };
 pub use read::{
     read_file_range, read_filtered_file, read_repo_file, read_repo_file_range,

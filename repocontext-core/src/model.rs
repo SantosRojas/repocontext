@@ -211,6 +211,18 @@ pub struct SplitPackResult {
     pub metadata: RepositoryMetadata,
 }
 
+/// Result of a dry-run pack operation: the report with selected/omitted files
+/// and optional selection reasons for each included file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DryRunResult {
+    pub metadata: RepositoryMetadata,
+    pub report: PackReport,
+    /// Selection reasons for each included file, in the same order as `report.files`.
+    /// Only populated when `explain` is true.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selection_reasons: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditReport {
     pub repository: RepositoryMetadata,

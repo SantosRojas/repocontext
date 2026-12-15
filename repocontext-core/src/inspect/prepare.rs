@@ -6,6 +6,7 @@ use std::{
 };
 
 use pathdiff::diff_paths;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Error, FileAudit, PackConfig, PackMode, PackOverrides, PackReport, RepositoryMetadata, Result,
@@ -362,6 +363,81 @@ pub fn prepare_repository(
         report,
         selected,
         effective,
+    })
+}
+
+/// Result of a dry-run pack operation: the report with selected/omitted files
+/// and optional selection reasons for each included file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DryRunResult {
+    pub metadata: RepositoryMetadata,
+    pub report: PackReport,
+    /// Selection reasons for each included file, in the same order as `report.files`.
+    /// Only populated when `explain` is true.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selection_reasons: Vec<String>,
+}
+
+/// Runs the full pack preparation (discovery, ranking, semantic reranking, token budgeting)
+/// but returns the report without rendering the document.
+pub fn pack_repository_dry_run(
+    source: &str,
+    revision: Option<String>,
+    overrides: PackOverrides,
+    explain: bool,
+) -> Result<DryRunResult> {
+    let prepared = prepare_repository(source, revision, ConfigInput::Overrides(overrides))?;
+
+    let mut selection_reasons = Vec::new();
+    if explain {
+        // We infer the ranking info from the final order and the effective config.
+        // The report.files are already in final selection order.
+        for (idx, file_audit) in prepared.report.files.iter().enumerate() {
+            let mut reason = format!("rank={}", idx + 1);
+            if prepared.effective.semantic {
+                reason.push_str("; semantic=reranked");
+            }
+            if let Some(focus) = &prepared.effective.focus {
+                reason.push_str(&format!("; focus=\"{focus}\""));
+            }
+            if let Some(changed) = &prepared.effective.changed_since {
+                reason.push_str(&format!("; changed-since={changed}"));
+            }
+            // Add heuristic category hints based on path patterns
+            let path = file_audit.path.as_str();
+            let category = if path.ends_with("Cargo.toml")
+                || path.ends_with("package.json")
+                || path.ends_with("pyproject.toml")
+                || path.ends_with("go.mod")
+                || path.ends_with("pom.xml")
+            {
+                "manifest"
+            } else if path.to_lowercase().contains("readme") {
+                "readme"
+            } else if path.contains("entry") || path.contains("main.") || path.contains("lib.") {
+                "entrypoint"
+            } else if path.contains("/test")
+                || path.contains("/tests/")
+                || path.ends_with("_test.rs")
+                || path.ends_with(".test.ts")
+            {
+                "test"
+            } else if path.contains("/vendor/") || path.contains("/vendor\\") {
+                "vendor"
+            } else if path.ends_with(".lock") {
+                "lockfile"
+            } else {
+                "source"
+            };
+            reason.push_str(&format!("; category={category}"));
+            selection_reasons.push(reason);
+        }
+    }
+
+    Ok(DryRunResult {
+        metadata: prepared.metadata,
+        report: prepared.report,
+        selection_reasons,
     })
 }
 
