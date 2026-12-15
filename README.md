@@ -8,10 +8,11 @@
 - Redacción de secretos, exclusión de archivos sensibles, control de symlinks y límites de recursos.
 - Conteo de tokens exacto para perfiles BPE conocidos de OpenAI y estimación explícita para otros modelos.
 - Re-ranking semántico opcional (`--semantic`) con embeddings ONNX locales (`all-MiniLM-L6-v2`).
+- Índice de búsqueda invertido persistente opcional (`--use-index`) basado en trigramas redactados y con invalidación exacta.
 - MCP `stdio`: tools, resources y prompts para Claude Code, OpenCode y Antigravity.
 - Workspace Cargo separado en dominio (`core`), adaptador MCP y CLI.
 
-> Estado de entrega: primera implementación funcional (`0.1.0`). Revisa [LIMITATIONS.md](LIMITATIONS.md) y ejecuta el pipeline de validación en tu entorno antes de usarlo con repositorios sensibles o de gran tamaño.
+> Estado de entrega: versión funcional (`0.2.0`). Revisa [LIMITATIONS.md](LIMITATIONS.md) y ejecuta el pipeline de validación en tu entorno antes de usarlo con repositorios sensibles o de gran tamaño.
 
 ### Stack principal
 
@@ -148,13 +149,14 @@ repocontext pack ./proyecto --focus "autenticación de usuarios" --semantic --fo
 repocontext search ./proyecto "verificación de contraseña" --semantic
 ```
 
-`--semantic` es un flag booleano (sin valor) y está desactivado por defecto; aplica a `pack`, `audit` y `search`. Usa el modelo local `all-MiniLM-L6-v2` (embeddings de 384 dimensiones) mediante ONNX Runtime y:
+`--semantic` es un flag booleano (sin valor) y está desactivado por defecto; aplica a `pack`, `audit`, `tree` y `search`. Usa el modelo local `all-MiniLM-L6-v2` (embeddings de 384 dimensiones) mediante ONNX Runtime y:
 
-- Descarga el modelo (~90 MB) y `tokenizer.json` (~466 KB) la primera vez, con timeouts de conexión/descarga y escritura atómica. La caché de embeddings por repositorio se invalida por ruta, tamaño y mtime en nanosegundos.
-- Embebe como máximo los primeros 100 archivos de cada invocación y solo una muestra UTF-8 de los primeros 8 KiB de cada archivo. Los archivos no embebidos no se eliminan: se conservan tras los reordenados en su orden original.
-- En `pack` y `audit` usa `--focus` como consulta (o `"important code"` si no se indicó foco); en `search` usa la consulta de búsqueda.
+- Descarga el modelo (~90 MB) y `tokenizer.json` (~466 KB) la primera vez desde una revisión fija de Hugging Face, con timeouts de conexión/descarga, streaming a archivo temporal y escritura atómica. Verifica SHA-256 y tamaño exacto tanto de los archivos en caché como de los descargados; elimina entradas corruptas y reintenta fallos transitorios hasta 3 veces (HTTP 4xx, checksum o tamaño incorrectos son fatales). La caché de embeddings por repositorio se invalida por versión de esquema, ruta, tamaño y mtime en nanosegundos.
+- Embebe como máximo los primeros 100 archivos de cada invocación. Cada archivo se divide en ventanas UTF-8-safe de hasta 1024 bytes respetando límites de línea, se eligen hasta 3 ventanas equiespaciadas (incluida la primera y la última) y se promedian sus embeddings normalizados; la inferencia usa lotes ONNX rellenados de hasta 16 textos. Los archivos no embebidos no se eliminan: se conservan tras los reordenados en su orden original.
+- La caché de vectores por repositorio tiene una cuota predeterminada de 256 MiB, configurable con `REPOCONTEXT_EMBEDDINGS_MAX_BYTES` (bytes; `0` desactiva la cuota). Los assets del modelo se contabilizan por separado. Se aplica evicción LRU con marca `.used`, se podan entradas obsoletas o inválidas antes de guardar y se eliminan directorios huérfanos; `repocontext cache info|gc|clean` informa y gestiona tanto mirrors Git como embeddings y assets del modelo.
+- En `pack`, `audit` y `tree` usa `--focus` como consulta (o `"important code"` si no se indicó foco); en `search` usa la consulta de búsqueda.
 - Si el modelo no puede cargarse o la inferencia falla, continúa con el orden heurístico original y registra un aviso en `report.warnings` (o en los warnings de `search`).
-- En MCP se activa con `"semantic": true` en `pack_repository`, `audit_context_tokens` y `search_repository`.
+- En MCP se activa con `"semantic": true` en `pack_repository`, `audit_context_tokens`, `get_project_tree` y `search_repository`.
 - `semantic = true` en `repocontext.toml` se ignora: es una opción solo del operador (CLI/MCP/API) para que un repositorio no confiable no dispare descargas ni ejecución del modelo.
 
 ### Búsqueda, listado, diff y lectura por rangos
@@ -172,6 +174,10 @@ repocontext search ./mi-proyecto "fn\s+\w+_async" --regex --max-results 50 --off
 # Acotar coste de búsqueda en monorepos
 repocontext search ./mi-proyecto "TODO" --max-scanned-bytes 5000000 --timeout-ms 2000
 
+# Acelerar búsquedas literales repetidas con el índice invertido persistente
+repocontext search ./mi-proyecto "PaymentService" --use-index
+repocontext search ./mi-proyecto "PaymentService" --use-cross-session-index
+
 # Listar archivos descubiertos (sin cargar contenido)
 repocontext list ./mi-proyecto --limit 500 --changed-since origin/main
 
@@ -182,7 +188,7 @@ repocontext read-range ./mi-proyecto src/lib.rs --start-line 40 --end-line 80
 repocontext diff ./mi-proyecto --base origin/main
 ```
 
-`search` devuelve JSON con `path`, `line`, `column`, `before_context`/`after_context` opcionales y texto redactado antes de evaluar el patrón (evitando sondeo de secretos). `--max-scanned-bytes` y `--timeout-ms` detienen el escaneo entre lotes y marcan `scan_limited` (con `bytes_scanned` y un aviso) sin confundirlo con el truncado por `max_results`. `list` devuelve rutas o JSON con tamaño y lenguaje. `read-range` devuelve la porción solicitada, `total_lines` y `next_start_line` si quedó truncado (máximo 5 000 líneas por llamada). `diff` devuelve la lista de archivos modificados/agregados/eliminados/no rastreados y el parche unificado redactado.
+`search` devuelve JSON con `path`, `line`, `column`, `before_context`/`after_context` opcionales y texto redactado antes de evaluar el patrón (evitando sondeo de secretos). `--max-scanned-bytes` y `--timeout-ms` detienen el escaneo entre lotes y marcan `scan_limited` (con `bytes_scanned` y un aviso) sin confundirlo con el truncado por `max_results`. `--use-index` usa el índice local de la raíz (`.repocontext.index` y `.repocontext.search-index`, ignorados por el walker) y `--use-cross-session-index` usa la caché de usuario; ambos exponen `index_used` e `index_prefiltered` en el JSON. El índice invertido solo prefiltra consultas literales ASCII de al menos 3 caracteres (las regex, consultas cortas o no ASCII usan el escaneo exacto), se construye sobre contenido ya redactado y solo persiste trigramas hash y metadatos, nunca contenido ni secretos; los candidatos se releen, redactan y evalúan exactamente, conservando presupuestos y timeouts. Se invalida si cambian los archivos, tamaños, mtimes, `max_file_bytes`, patrones personalizados de redacción o el esquema, y caduca a los 7 días. `list` devuelve rutas o JSON con tamaño y lenguaje. `read-range` devuelve la porción solicitada, `total_lines` y `next_start_line` si quedó truncado (máximo 5 000 líneas por llamada). `diff` devuelve la lista de archivos modificados/agregados/eliminados/no rastreados y el parche unificado redactado.
 
 `outline` extrae firmas con rangos de línea (`[Linicio-Lfin]`), campos de structs e interfaces y variantes de enums (en 16 lenguajes vía Tree-sitter) y acepta tanto un archivo como una carpeta; también relativiza la ruta cuando está dentro del repositorio.
 
@@ -216,7 +222,7 @@ Todas las tools declaran anotaciones MCP de solo lectura (`readOnlyHint: true`, 
 | `list_roots` | Lista las raíces locales autorizadas (`--allow-root`) en orden y el tope `max_pack_tokens`. |
 | `get_project_tree` | Devuelve árbol y estadísticas ligeras (soporta `changed_since` y `deterministic`), sin contenido. |
 | `list_files` | Lista archivos descubiertos (límite predeterminado 500; soporta `changed_since`). |
-| `search_repository` | Busca texto o regex en modo `content` (con `context_lines` y `offset`), `files_with_matches` o `count`; soporta `semantic`. |
+| `search_repository` | Busca texto o regex en modo `content` (con `context_lines` y `offset`), `files_with_matches` o `count`; soporta `use_index`, `use_cross_session_index` y `semantic`. |
 | `extract_symbols_outline` | Extrae símbolos con `[Linicio-Lfin]`, campos y variantes de un archivo o múltiples archivos (local o remoto). |
 | `read_filtered_file` | Lee un archivo local o remoto autorizado con límites y redacción. |
 | `read_file_range` | Lee un rango de líneas acotado (máx. 5 000) con paginación (`next_start_line`), local o remoto. |
@@ -316,7 +322,7 @@ Se aceptan:
 
 Se admite seleccionar una rama, tag o commit mediante `--ref` / `revision`. No se admiten `file://`, `git://`, `ext::` ni contraseñas embebidas.
 
-El primer acceso crea un mirror Git en la caché de usuario (`dirs::cache_dir()/repocontext/git-mirrors`) y reutiliza esa copia durante un TTL configurable con `REPOCONTEXT_REMOTE_CACHE_TTL_SECS` (60 segundos por defecto; `0` fuerza refresco en cada llamada) para evitar múltiples `git remote update` seguidos durante una misma sesión de agente. La caché respeta una cuota de bytes con evicción LRU (`REPOCONTEXT_GIT_CACHE_MAX_BYTES`, 2 GiB por defecto; `0` desactiva) que se aplica al reutilizar un mirror o con `repocontext cache gc`. Cada operación usa un checkout temporal aislado que se elimina al terminar. El repositorio fuente no se modifica. Las actualizaciones de caché se serializan mediante bloqueo entre procesos. Si la actualización falla pero ya existe un mirror correcto, se puede utilizar la última copia almacenada; revisa el commit del reporte para confirmar exactamente qué se analizó. Los mirrors completos pueden ser grandes: usa límites de red y almacenamiento en entornos que procesen fuentes no confiables.
+El primer acceso crea un mirror Git en la caché de usuario (`dirs::cache_dir()/repocontext/git-mirrors`) y reutiliza esa copia durante un TTL configurable con `REPOCONTEXT_REMOTE_CACHE_TTL_SECS` (60 segundos por defecto; `0` fuerza refresco en cada llamada) para evitar múltiples `git remote update` seguidos durante una misma sesión de agente. La caché respeta una cuota de bytes con evicción LRU (`REPOCONTEXT_GIT_CACHE_MAX_BYTES`, 2 GiB por defecto; `0` desactiva) que se aplica al reutilizar un mirror o con `repocontext cache gc`. Cada operación usa un checkout temporal aislado que se elimina al terminar. El repositorio fuente no se modifica. Las actualizaciones de caché se serializan mediante bloqueo entre procesos. Si la actualización falla pero ya existe un mirror correcto, se puede utilizar la última copia almacenada; revisa el commit del reporte para confirmar exactamente qué se analizó. Los mirrors completos pueden ser grandes: usa límites de red y almacenamiento en entornos que procesen fuentes no confiables. `repocontext cache info`, `cache gc` y `cache clean` también inspeccionan, ajustan a la cuota LRU (`REPOCONTEXT_EMBEDDINGS_MAX_BYTES`, 256 MiB por defecto para vectores) y purgan las cachés de embeddings y los assets del modelo; los assets se contabilizan aparte de los vectores por repositorio.
 
 ### Hosts privados y protección contra SSRF
 
