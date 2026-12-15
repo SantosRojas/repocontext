@@ -1,13 +1,14 @@
 //! Semantic embeddings for relevance ranking using ONNX Runtime.
 //!
-//! Uses the `all-MiniLM-L6-v2` model (22 MB, 384-dim embeddings) via ONNX Runtime.
-//! Embeddings are cached per-file with mtime-based invalidation.
+//! Uses the `all-MiniLM-L6-v2` model (~90 MB ONNX, 384-dim embeddings) via ONNX Runtime.
+//! Embeddings are cached per-file with mtime/size-based invalidation.
 
 use std::{
+    cmp::Ordering,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use crate::{Error, PackConfig, Result};
@@ -29,8 +30,25 @@ const TOKENIZER_FILE_NAME: &str = "tokenizer.json";
 /// Maximum sequence length for the model.
 const MAX_SEQ_LEN: usize = 256;
 
-/// Cache directory for embeddings.
+/// Maximum number of bytes taken from a file as a representative sample.
+const MAX_FILE_SAMPLE_BYTES: usize = 8192;
+
+/// Timeout for the initial connection while downloading model assets.
+const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Timeout for completing a model asset download (~90 MB model on slow links).
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Cache directory for embeddings and model assets.
+///
+/// Can be overridden with `REPOCONTEXT_EMBEDDINGS_DIR` to relocate the cache or point to a
+/// pre-populated offline directory.
 fn embedding_cache_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("REPOCONTEXT_EMBEDDINGS_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
+    }
     dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("repocontext")
@@ -51,13 +69,45 @@ fn repo_embedding_cache_dir(root: &Path) -> PathBuf {
     embedding_cache_dir().join(repo_cache_key(root))
 }
 
+/// Writes a file atomically via a sibling temporary file and rename.
+fn write_atomic(dest: &Path, data: &[u8]) -> Result<()> {
+    let mut tmp_name = dest
+        .file_name()
+        .map(std::ffi::OsString::from)
+        .unwrap_or_default();
+    tmp_name.push(format!(".tmp-{}", std::process::id()));
+    let tmp = dest.with_file_name(tmp_name);
+    if let Err(error) = fs::write(&tmp, data) {
+        let _ = fs::remove_file(&tmp);
+        return Err(crate::error::io_error(&tmp, error));
+    }
+    if let Err(error) = fs::rename(&tmp, dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(crate::error::io_error(dest, error));
+    }
+    Ok(())
+}
+
+/// Returns a UTF-8-safe prefix of at most `max_bytes` bytes.
+fn prefix_at_char_boundary(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// Cached embedding for a single file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedEmbedding {
     pub relative: String,
     pub embedding: Vec<f32>,
-    pub modified: u64, // Unix timestamp of file modification time
-    pub bytes: u64,    // File size for quick change detection
+    /// Modification timestamp in nanoseconds since the Unix epoch.
+    pub modified: u64,
+    pub bytes: u64, // File size for quick change detection
 }
 
 /// Embedding cache for a repository.
@@ -72,6 +122,10 @@ impl EmbeddingCache {
     /// Load the embedding cache from the repository's cross-session cache directory.
     pub fn load(root: &Path) -> Result<Option<Self>> {
         let cache_dir = repo_embedding_cache_dir(root);
+        Self::load_from_dir(root, &cache_dir)
+    }
+
+    fn load_from_dir(root: &Path, cache_dir: &Path) -> Result<Option<Self>> {
         let cache_path = cache_dir.join("embeddings.json");
         if !cache_path.exists() {
             return Ok(None);
@@ -97,11 +151,15 @@ impl EmbeddingCache {
     /// Save the embedding cache to the cross-session cache directory.
     pub fn save(&self) -> Result<()> {
         let cache_dir = repo_embedding_cache_dir(&self.root);
-        fs::create_dir_all(&cache_dir).map_err(|e| crate::error::io_error(&cache_dir, e))?;
+        self.save_to_dir(&cache_dir)
+    }
+
+    fn save_to_dir(&self, cache_dir: &Path) -> Result<()> {
+        fs::create_dir_all(cache_dir).map_err(|e| crate::error::io_error(cache_dir, e))?;
         let cache_path = cache_dir.join("embeddings.json");
-        let data = serde_json::to_string_pretty(self)
+        let data = serde_json::to_vec(self)
             .map_err(|e| Error::Processing(format!("embedding cache serialization failed: {e}")))?;
-        fs::write(&cache_path, data).map_err(|e| crate::error::io_error(&cache_path, e))
+        write_atomic(&cache_path, &data)
     }
 
     /// Get embedding for a file if cached and valid.
@@ -171,7 +229,7 @@ impl SemanticEmbedder {
 
         fs::create_dir_all(&cache_dir).map_err(|e| crate::error::io_error(&cache_dir, e))?;
 
-        // Download model from Hugging Face
+        // Download model from Hugging Face (~90 MB)
         let url = "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/onnx/model.onnx";
         Self::download_file(url, &model_path)?;
         Ok(model_path)
@@ -187,38 +245,39 @@ impl SemanticEmbedder {
 
         fs::create_dir_all(&cache_dir).map_err(|e| crate::error::io_error(&cache_dir, e))?;
 
-        // Download tokenizer from Hugging Face
+        // Download tokenizer from Hugging Face (~466 KB)
         let url = "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/tokenizer.json";
         Self::download_file(url, &tokenizer_path)?;
         Ok(tokenizer_path)
     }
 
-    /// Download a file from a URL.
+    /// Download a file from a URL with connect/overall timeouts and atomic write.
     fn download_file(url: &str, dest: &Path) -> Result<()> {
-        let response = reqwest::blocking::get(url)
-            .map_err(|e| Error::Processing(format!("download failed: {e}")))?;
+        let client = reqwest::blocking::Client::builder()
+            .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
+            .timeout(DOWNLOAD_TIMEOUT)
+            .build()
+            .map_err(|e| Error::Processing(format!("download client failed ({url}): {e}")))?;
+        let response = client
+            .get(url)
+            .send()
+            .map_err(|e| Error::Processing(format!("download failed ({url}): {e}")))?;
         if !response.status().is_success() {
             return Err(Error::Processing(format!(
-                "download failed: HTTP {}",
+                "download failed ({url}): HTTP {}",
                 response.status()
             )));
         }
         let bytes = response
             .bytes()
-            .map_err(|e| Error::Processing(format!("read response failed: {e}")))?;
-        fs::write(dest, bytes).map_err(|e| crate::error::io_error(dest, e))?;
-        Ok(())
+            .map_err(|e| Error::Processing(format!("read response failed ({url}): {e}")))?;
+        write_atomic(dest, &bytes)
     }
 
     /// Encode a single text into an embedding vector.
     pub fn embed(&mut self, text: &str) -> Result<Vec<f32>> {
-        // Truncate text to max sequence length
-        let truncated = if text.len() > MAX_SEQ_LEN * 4 {
-            // Rough char-to-token ratio, truncate conservatively
-            &text[..MAX_SEQ_LEN * 4]
-        } else {
-            text
-        };
+        // Truncate text conservatively at a UTF-8 boundary before tokenizing.
+        let truncated = prefix_at_char_boundary(text, MAX_SEQ_LEN * 4);
 
         // Tokenize
         let encoding = self
@@ -236,21 +295,18 @@ impl SemanticEmbedder {
             .iter()
             .map(|&x| x as i64)
             .collect();
+        let token_type_ids = vec![0i64; seq_len];
 
-        // Pad to MAX_SEQ_LEN
-        let mut input_ids_padded = vec![0i64; MAX_SEQ_LEN];
-        let mut attention_mask_padded = vec![0i64; MAX_SEQ_LEN];
-        input_ids_padded[..seq_len].copy_from_slice(&input_ids);
-        attention_mask_padded[..seq_len].copy_from_slice(&attention_mask);
-
-        // Create input tensors
-        let input_ids_tensor = Tensor::from_array(([1, MAX_SEQ_LEN as i64], input_ids_padded))
+        // Create input tensors with the actual sequence length (no padding needed).
+        let shape = [1, seq_len as i64];
+        let input_ids_tensor = Tensor::from_array((shape, input_ids))
             .map_err(|e| Error::Processing(format!("input tensor creation failed: {e}")))?;
-
         let attention_mask_tensor =
-            Tensor::from_array(([1, MAX_SEQ_LEN as i64], attention_mask_padded)).map_err(|e| {
+            Tensor::from_array((shape, attention_mask.clone())).map_err(|e| {
                 Error::Processing(format!("attention mask tensor creation failed: {e}"))
             })?;
+        let token_type_ids_tensor = Tensor::from_array((shape, token_type_ids))
+            .map_err(|e| Error::Processing(format!("token type tensor creation failed: {e}")))?;
 
         // Run inference
         let outputs = self
@@ -258,6 +314,7 @@ impl SemanticEmbedder {
             .run(ort::inputs![
                 "input_ids" => input_ids_tensor,
                 "attention_mask" => attention_mask_tensor,
+                "token_type_ids" => token_type_ids_tensor,
             ])
             .map_err(|e| Error::Processing(format!("inference failed: {e}")))?;
 
@@ -266,19 +323,33 @@ impl SemanticEmbedder {
             .try_extract_tensor::<f32>()
             .map_err(|e| Error::Processing(format!("output extraction failed: {e}")))?;
 
-        // Mean pooling: [1, seq_len, 384] -> [384]
-        let seq_len = shape[1] as usize;
+        if shape.len() < 3 {
+            return Err(Error::Processing(format!(
+                "unexpected model output shape: {shape:?}"
+            )));
+        }
+
+        // Mean pooling: [1, seq_len, 384] -> [384], weighted by attention mask.
+        let output_seq_len = shape[1] as usize;
         let dim = shape[2] as usize;
 
         let mut embedding = vec![0.0f32; dim];
-        for i in 0..seq_len {
+        let mut active_tokens = 0usize;
+        for (i, &mask) in attention_mask.iter().take(output_seq_len).enumerate() {
+            if mask == 0 {
+                continue;
+            }
+            active_tokens += 1;
             let offset = i * dim;
             for (j, val) in embedding.iter_mut().enumerate() {
                 *val += data[offset + j];
             }
         }
+        if active_tokens == 0 {
+            return Ok(embedding);
+        }
         for val in &mut embedding {
-            *val /= seq_len as f32;
+            *val /= active_tokens as f32;
         }
 
         // L2 normalize
@@ -327,14 +398,40 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
+/// Computes the deterministic reorder for embedded files followed by unembedded files.
+///
+/// `scores` contains one similarity per embedded leading file. Embedded files are sorted by
+/// similarity descending with original index as tie-break; the remaining files keep their
+/// original relative order after them.
+fn semantic_order(total_len: usize, scores: &[f32]) -> Vec<usize> {
+    let embedded = scores.len().min(total_len);
+    let mut order: Vec<usize> = (0..embedded).collect();
+    order.sort_by(|&a, &b| {
+        scores[b]
+            .partial_cmp(&scores[a])
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| a.cmp(&b))
+    });
+    order.extend(embedded..total_len);
+    order
+}
+
 /// Re-rank files by semantic similarity to a query.
+///
+/// Only the first `max_embed` files are embedded/scored (bounding model work); all files are kept,
+/// with unembedded files appended in their original order.
 pub fn rerank_by_semantic_similarity(
     files: &mut Vec<crate::walker::DiscoveredFile>,
     query: &str,
     root: &Path,
     _config: &PackConfig,
-    top_k: usize,
+    max_embed: usize,
 ) -> Result<()> {
+    let limit = files.len().min(max_embed);
+    if limit == 0 {
+        return Ok(());
+    }
+
     let embedder = get_embedder()?;
     let mut embedder = embedder
         .write()
@@ -351,9 +448,9 @@ pub fn rerank_by_semantic_similarity(
         embeddings: Vec::new(),
     });
 
-    // Compute or retrieve embeddings for each file
-    let mut scored_files = Vec::with_capacity(files.len());
-    for file in files.iter() {
+    // Compute or retrieve embeddings for the bounded prefix of files
+    let mut scores = Vec::with_capacity(limit);
+    for file in files.iter().take(limit) {
         let canonical = file
             .absolute
             .canonicalize()
@@ -363,51 +460,34 @@ pub fn rerank_by_semantic_similarity(
         let modified = meta
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
+            .map(|d| d.as_nanos() as u64)
             .unwrap_or(0);
 
         let embedding = if let Some(cached) = cache.get(&file.relative, bytes, modified) {
             cached.clone()
         } else {
-            // Read file content and embed
+            // Read file content and embed a representative UTF-8-safe sample
             let content = fs::read_to_string(&canonical).unwrap_or_default();
-            // Use first 8KB for embedding (representative sample)
-            let sample = &content[..content.len().min(8192)];
+            let sample = prefix_at_char_boundary(&content, MAX_FILE_SAMPLE_BYTES);
             let embedding = embedder.embed(sample)?;
             cache.insert(file.relative.clone(), embedding.clone(), bytes, modified);
             embedding
         };
 
-        let similarity = cosine_similarity(&query_embedding, &embedding);
-        scored_files.push((file.relative.clone(), similarity));
+        scores.push(cosine_similarity(&query_embedding, &embedding));
     }
 
-    // Save updated cache
-    cache.save().ok();
+    // Save updated cache (best-effort)
+    if let Err(error) = cache.save() {
+        tracing::warn!(%error, "failed to save embedding cache");
+    }
 
-    // Sort by similarity descending
-    scored_files.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-
-    // Keep only top-k and reorder original files
-    let top_relative: std::collections::HashSet<_> = scored_files
-        .into_iter()
-        .take(top_k)
-        .map(|(rel, _)| rel)
-        .collect();
-
-    // Reorder files based on semantic similarity ranking
-    files.sort_by(|a, b| {
-        let idx_a = top_relative
-            .iter()
-            .position(|r| r == &a.relative)
-            .unwrap_or(usize::MAX);
-        let idx_b = top_relative
-            .iter()
-            .position(|r| r == &b.relative)
-            .unwrap_or(usize::MAX);
-        idx_a.cmp(&idx_b)
-    });
-    files.truncate(top_k);
+    let order = semantic_order(files.len(), &scores);
+    let mut reordered = Vec::with_capacity(files.len());
+    for index in order {
+        reordered.push(files[index].clone());
+    }
+    *files = reordered;
 
     Ok(())
 }
@@ -438,9 +518,29 @@ mod tests {
     }
 
     #[test]
-    fn embedding_cache_roundtrip() {
+    fn semantic_order_is_deterministic_preserves_ties_and_keeps_rest() {
+        let order = semantic_order(5, &[0.1, 0.9, 0.9, 0.2]);
+        assert_eq!(order, vec![1, 2, 3, 0, 4]);
+        assert_eq!(semantic_order(3, &[]), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn prefix_at_char_boundary_never_panics_on_multibyte_text() {
+        let text = "áéíóúáéíóú"; // 2 bytes per char
+        for max in 0..=text.len() + 2 {
+            let prefix = prefix_at_char_boundary(text, max);
+            assert!(prefix.len() <= max);
+            assert!(text.starts_with(prefix));
+        }
+        assert_eq!(prefix_at_char_boundary(text, 3), "á");
+        assert_eq!(prefix_at_char_boundary("short", 10), "short");
+    }
+
+    #[test]
+    fn embedding_cache_roundtrip_uses_injected_cache_dir() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
+        let cache_dir = root.join("embedding-cache");
 
         let mut cache = EmbeddingCache {
             root: root.to_path_buf(),
@@ -452,14 +552,17 @@ mod tests {
         };
 
         cache.insert("test.rs".to_string(), vec![0.1, 0.2, 0.3], 100, 12345);
-        cache.save().unwrap();
+        cache.save_to_dir(&cache_dir).unwrap();
 
-        let loaded = EmbeddingCache::load(root).unwrap().unwrap();
+        let loaded = EmbeddingCache::load_from_dir(root, &cache_dir)
+            .unwrap()
+            .unwrap();
         assert_eq!(loaded.embeddings.len(), 1);
         assert_eq!(
             loaded.get("test.rs", 100, 12345),
             Some(&vec![0.1, 0.2, 0.3])
         );
         assert_eq!(loaded.get("test.rs", 101, 12345), None); // different bytes
+        assert_eq!(loaded.get("test.rs", 100, 12346), None); // different modified
     }
 }
