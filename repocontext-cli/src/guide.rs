@@ -290,12 +290,18 @@ pub const OUTLINE_EXAMPLES: &str = r#"EXAMPLES
 /// Examples shown in `read --help`.
 pub const READ_EXAMPLES: &str = r#"EXAMPLES
   # Read one file (JSON output, secrets redacted)
-  repocontext read . src/lib.rs"#;
+  repocontext read . src/lib.rs
+
+  # Root inferred from file path (cwd or nearest .git/repocontext.toml)
+  repocontext read src/lib.rs"#;
 
 /// Examples shown in `read-range --help`.
 pub const READ_RANGE_EXAMPLES: &str = r#"EXAMPLES
   # Read lines 40 to 80 (JSON output)
-  repocontext read-range . src/lib.rs --start-line 40 --end-line 80"#;
+  repocontext read-range . src/lib.rs --start-line 40 --end-line 80
+
+  # Root inferred from file path
+  repocontext read-range src/lib.rs --start-line 40 --end-line 80"#;
 
 /// Examples shown in `diff --help`.
 pub const DIFF_EXAMPLES: &str = r#"EXAMPLES
@@ -316,6 +322,14 @@ pub const CACHE_EXAMPLES: &str = r#"EXAMPLES
   # Evict least-recently-used entries, or remove everything
   repocontext cache gc
   repocontext cache clean"#;
+
+/// Examples shown in `doctor --help`.
+pub const DOCTOR_EXAMPLES: &str = r#"EXAMPLES
+  # Run all diagnostics (human-readable)
+  repocontext doctor
+
+  # Machine-readable diagnostics for agents
+  repocontext doctor --json"#;
 
 /// Examples shown in `mcp --help`.
 pub const MCP_EXAMPLES: &str = r#"EXAMPLES

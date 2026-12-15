@@ -82,7 +82,7 @@ fn repo_cache_key(root: &Path) -> String {
 ///
 /// Can be overridden with `REPOCONTEXT_EMBEDDINGS_DIR` to relocate the cache or point to a
 /// pre-populated offline directory.
-fn embedding_cache_dir() -> PathBuf {
+pub fn embedding_cache_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("REPOCONTEXT_EMBEDDINGS_DIR")
         && !dir.is_empty()
     {
@@ -302,7 +302,7 @@ fn hex_digest(digest: &[u8]) -> String {
 }
 
 /// Verifies both the expected size and SHA-256 of an existing asset before trusting it.
-fn verify_file_sha256(path: &Path, expected_sha256: &str, expected_size: u64) -> Result<bool> {
+pub fn verify_file_sha256(path: &Path, expected_sha256: &str, expected_size: u64) -> Result<bool> {
     let metadata = fs::metadata(path).map_err(|e| crate::error::io_error(path, e))?;
     if !metadata.is_file() || metadata.len() != expected_size {
         return Ok(false);

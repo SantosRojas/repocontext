@@ -298,7 +298,7 @@ pub(crate) fn discover_files(
     sensitive_files.dedup();
     if limit_exceeded.load(Ordering::Relaxed) {
         return Err(Error::LimitExceeded(format!(
-            "el repositorio supera el límite de {} archivos; ajuste max_files",
+            "repository exceeds file limit of {}; adjust max_files",
             config.max_files
         )));
     }
@@ -316,7 +316,7 @@ fn load_custom_ignore(root: &Path) -> (Option<Gitignore>, Vec<String>) {
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > MAX_IGNORE_BYTES
     {
-        let msg = "se omitió .repocontextignore: debe ser un archivo regular de hasta 64 KiB";
+        let msg = "skipped .repocontextignore: must be a regular file up to 64 KiB";
         tracing::warn!("{msg}");
         return (None, vec![msg.to_owned()]);
     }
@@ -330,12 +330,12 @@ fn load_custom_ignore(root: &Path) -> (Option<Gitignore>, Vec<String>) {
         .is_err()
         || bytes.len() as u64 > MAX_IGNORE_BYTES
     {
-        let msg = "se omitió .repocontextignore: lectura fallida o límite excedido";
+        let msg = "skipped .repocontextignore: read failed or limit exceeded";
         tracing::warn!("{msg}");
         return (None, vec![msg.to_owned()]);
     }
     let Ok(content) = String::from_utf8(bytes) else {
-        let msg = "se omitió .repocontextignore: UTF-8 inválido";
+        let msg = "skipped .repocontextignore: invalid UTF-8";
         tracing::warn!("{msg}");
         return (None, vec![msg.to_owned()]);
     };
@@ -352,7 +352,7 @@ fn load_custom_ignore(root: &Path) -> (Option<Gitignore>, Vec<String>) {
         if let Err(err) = builder.add_line(None, line) {
             if warnings.len() < 16 {
                 warnings.push(format!(
-                    "patrón inválido en .repocontextignore omitido ({line}): {err}"
+                    "invalid pattern in .repocontextignore skipped ({line}): {err}"
                 ));
             }
         } else {
@@ -365,7 +365,7 @@ fn load_custom_ignore(root: &Path) -> (Option<Gitignore>, Vec<String>) {
     match builder.build() {
         Ok(gitignore) => (Some(gitignore), warnings),
         Err(err) => {
-            warnings.push(format!("no se pudo compilar .repocontextignore: {err}"));
+            warnings.push(format!("failed to compile .repocontextignore: {err}"));
             (None, warnings)
         }
     }

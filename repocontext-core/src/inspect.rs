@@ -47,7 +47,7 @@ pub fn list_repository_files(
 ) -> Result<FileList> {
     if limit == 0 {
         return Err(Error::Processing(
-            "el límite de listado debe ser mayor que cero".into(),
+            "list limit must be greater than zero".into(),
         ));
     }
     let limit = limit.min(100_000);
@@ -163,7 +163,7 @@ pub fn outline_repository(
 ) -> Result<OutlineBatchResult> {
     if limit == 0 {
         return Err(Error::Processing(
-            "el límite de archivos para outline debe ser mayor que cero".into(),
+            "outline file limit must be greater than zero".into(),
         ));
     }
     let limit = limit.clamp(1, 200);
@@ -365,7 +365,7 @@ mod tests {
                 .report
                 .warnings
                 .iter()
-                .any(|warning| warning.contains("submódulos")),
+                .any(|warning| warning.contains("submodule")),
             "warnings: {:?}",
             result.report.warnings
         );
@@ -374,7 +374,7 @@ mod tests {
                 .report
                 .warnings
                 .iter()
-                .any(|warning| warning.contains("puntero LFS") && warning.contains("model.bin")),
+                .any(|warning| warning.contains("LFS pointer") && warning.contains("model.bin")),
             "warnings: {:?}",
             result.report.warnings
         );
@@ -579,7 +579,7 @@ mod tests {
         let error = read_filtered_file(temp.path(), Path::new(".git/config"), 4096, true)
             .expect_err("reading .git/config must be blocked");
         assert!(matches!(error, Error::Processing(_)), "unexpected: {error}");
-        assert!(error.to_string().contains("sensible"));
+        assert!(error.to_string().contains("sensitive"));
     }
 
     #[test]
@@ -652,7 +652,7 @@ mod tests {
                 .report
                 .warnings
                 .iter()
-                .any(|w| w.contains("big.txt") && w.contains("presupuesto"))
+                .any(|w| w.contains("big.txt") && w.contains("budget"))
         );
     }
 

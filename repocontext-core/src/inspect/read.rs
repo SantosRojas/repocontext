@@ -24,14 +24,12 @@ pub fn read_filtered_file(
     const MAX_READ_BYTES: u64 = 10 * 1024 * 1024;
     if max_bytes == 0 || max_bytes > MAX_READ_BYTES {
         return Err(Error::LimitExceeded(
-            "max_bytes para lectura individual debe estar entre 1 byte y 10 MiB".into(),
+            "max_bytes for single read must be between 1 byte and 10 MiB".into(),
         ));
     }
     let canonical = ensure_within_root(root, requested)?;
     if is_sensitive_path(&canonical) {
-        return Err(Error::Processing(
-            "lectura bloqueada: archivo sensible".into(),
-        ));
+        return Err(Error::Processing("read blocked: sensitive file".into()));
     }
     let metadata = fs::metadata(&canonical).map_err(|e| crate::error::io_error(&canonical, e))?;
     if !metadata.is_file() {
@@ -39,7 +37,7 @@ pub fn read_filtered_file(
     }
     if metadata.len() > max_bytes {
         return Err(Error::LimitExceeded(format!(
-            "archivo supera el límite de {max_bytes} bytes"
+            "file exceeds {max_bytes} byte limit"
         )));
     }
     let file = fs::File::open(&canonical).map_err(|e| crate::error::io_error(&canonical, e))?;
@@ -49,16 +47,14 @@ pub fn read_filtered_file(
         .map_err(|e| crate::error::io_error(&canonical, e))?;
     if bytes.len() as u64 > max_bytes {
         return Err(Error::LimitExceeded(format!(
-            "archivo supera el límite de {max_bytes} bytes"
+            "file exceeds {max_bytes} byte limit"
         )));
     }
     if is_binary(&bytes) {
-        return Err(Error::Processing(
-            "archivo binario; no se devuelve contenido".into(),
-        ));
+        return Err(Error::Processing("binary file; no content returned".into()));
     }
     let text = String::from_utf8(bytes)
-        .map_err(|_| Error::Processing("el archivo no contiene UTF-8 válido".into()))?;
+        .map_err(|_| Error::Processing("file does not contain valid UTF-8".into()))?;
     if redact && !is_template_file(&canonical) {
         let custom_patterns = crate::load_project_config(root)?
             .map(|config| config.secrets.custom_patterns)
@@ -81,16 +77,14 @@ pub fn read_file_range(
 ) -> Result<FileSlice> {
     const MAX_LINE_SPAN: usize = 5_000;
     if start_line == 0 {
-        return Err(Error::Processing(
-            "start_line debe ser mayor o igual a 1".into(),
-        ));
+        return Err(Error::Processing("start_line must be >= 1".into()));
     }
     let span = end_line
         .checked_sub(start_line)
-        .ok_or_else(|| Error::Processing("end_line debe ser mayor o igual a start_line".into()))?;
+        .ok_or_else(|| Error::Processing("end_line must be >= start_line".into()))?;
     if span >= MAX_LINE_SPAN {
         return Err(Error::LimitExceeded(format!(
-            "el rango solicitado supera {MAX_LINE_SPAN} líneas"
+            "requested range exceeds {MAX_LINE_SPAN} lines"
         )));
     }
 
@@ -101,7 +95,7 @@ pub fn read_file_range(
     }
     if metadata.len() > max_bytes {
         return Err(Error::LimitExceeded(format!(
-            "archivo supera el límite de {max_bytes} bytes"
+            "file exceeds {max_bytes} byte limit"
         )));
     }
 
@@ -128,7 +122,7 @@ pub fn read_file_range(
 
         if bytes_read as u64 > max_bytes {
             return Err(Error::LimitExceeded(format!(
-                "rango solicitado supera el límite de {max_bytes} bytes"
+                "requested range exceeds {max_bytes} byte limit"
             )));
         }
 
@@ -169,7 +163,7 @@ fn count_lines_fast(path: &Path, max_bytes: u64) -> Result<usize> {
     let metadata = fs::metadata(path).map_err(|e| crate::error::io_error(path, e))?;
     if metadata.len() > max_bytes {
         return Err(Error::LimitExceeded(format!(
-            "archivo supera el límite de {max_bytes} bytes"
+            "file exceeds {max_bytes} byte limit"
         )));
     }
     let file = fs::File::open(path).map_err(|e| crate::error::io_error(path, e))?;
@@ -231,12 +225,12 @@ pub fn read_repo_files_batch(
     const MAX_PER_FILE_BYTES: u64 = 1_048_576;
     if requests.is_empty() {
         return Err(Error::Processing(
-            "la lista de archivos a leer no puede estar vacía".into(),
+            "file list to read cannot be empty".into(),
         ));
     }
     if requests.len() > MAX_BATCH_FILES {
         return Err(Error::LimitExceeded(format!(
-            "el lote supera el máximo de {MAX_BATCH_FILES} archivos por llamada"
+            "batch exceeds maximum of {MAX_BATCH_FILES} files per call"
         )));
     }
     let max_total_bytes = max_total_bytes.clamp(1, 10 * 1024 * 1024);
@@ -256,7 +250,7 @@ pub fn read_repo_files_batch(
         let remaining = max_total_bytes.saturating_sub(total_bytes);
         if remaining == 0 {
             warnings.push(format!(
-                "límite agregado de {max_total_bytes} bytes alcanzado; se omitieron lecturas restantes"
+                "aggregate {max_total_bytes} byte limit reached; remaining reads omitted"
             ));
             files.push(BatchFileItem {
                 path: req.path.clone(),
@@ -266,7 +260,7 @@ pub fn read_repo_files_batch(
                 truncated: false,
                 next_start_line: None,
                 content: None,
-                error: Some("límite agregado de bytes excedido".into()),
+                error: Some("aggregate byte limit exceeded".into()),
             });
             continue;
         }

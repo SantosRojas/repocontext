@@ -74,16 +74,15 @@ pub struct ResolvedRepository {
 /// Returns an error with actionable guidance if Git is not found or too old.
 fn check_git_available() -> Result<()> {
     const MIN_GIT_VERSION: &str = "2.30.0"; // First version with `git diff --diff-filter` improvements
-    let output = Command::new("git")
-        .arg("--version")
-        .output()
-        .map_err(|e| Error::Git(format!(
-            "no se pudo ejecutar 'git --version': {e}. Asegúrese de que Git esté instalado y en el PATH."
-        )))?;
+    let output = Command::new("git").arg("--version").output().map_err(|e| {
+        Error::Git(format!(
+            "failed to run 'git --version': {e}. Ensure Git is installed and in PATH."
+        ))
+    })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(Error::Git(format!(
-            "'git --version' falló: {stderr}. Verifique la instalación de Git."
+            "'git --version' failed: {stderr}. Verify Git installation."
         )));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -107,7 +106,7 @@ fn check_git_available() -> Result<()> {
             parts[0] > min_parts[0] || (parts[0] == min_parts[0] && parts[1] >= min_parts[1]);
         if !major_ok {
             return Err(Error::Git(format!(
-                "Git {version_str} detectado; se requiere >= {MIN_GIT_VERSION}. Actualice Git o use una versión compatible."
+                "Git {version_str} detected; >= {MIN_GIT_VERSION} required. Update Git or use a compatible version."
             )));
         }
     }
@@ -206,7 +205,7 @@ fn resolve_remote(url: &str, revision: Option<String>) -> Result<ResolvedReposit
         .open(&lock_path)
         .map_err(|e| crate::error::io_error(&lock_path, e))?;
     lock.lock_exclusive()
-        .map_err(|e| Error::Git(format!("no se pudo bloquear la caché Git: {e}")))?;
+        .map_err(|e| Error::Git(format!("failed to lock Git cache: {e}")))?;
 
     // Keep the mirror lock active for every operation reading or writing `mirror`,
     // and ensure unlock always runs via RAII even on early error returns.
@@ -256,9 +255,7 @@ fn resolve_remote(url: &str, revision: Option<String>) -> Result<ResolvedReposit
             apply_remote_git_config_policy(&mut update, &empty_global_config);
             if let Err(error) = run_git(update, Duration::from_secs(180), "git remote update") {
                 // Offline use remains possible when a prior successful mirror exists.
-                tracing::warn!(
-                    "no se pudo actualizar la caché Git; se utilizará la última copia: {error}"
-                );
+                tracing::warn!("failed to update Git cache; using last copy: {error}");
             } else {
                 touch_mirror_fetch_stamp(&mirror);
             }
@@ -398,7 +395,7 @@ fn drain_stderr<R: Read>(mut stream: Option<R>, limit: usize) -> Vec<u8> {
 fn run_git(mut command: Command, timeout: Duration, action: &str) -> Result<()> {
     let mut child = command
         .spawn()
-        .map_err(|e| Error::Git(format!("no se pudo iniciar Git ({action}): {e}")))?;
+        .map_err(|e| Error::Git(format!("failed to start Git ({action}): {e}")))?;
     // Drain stderr concurrently and cap only what we retain, not what we read. Without
     // draining, verbose clones can fill the OS pipe and deadlock before the timeout.
     let stderr = child.stderr.take();
@@ -567,7 +564,7 @@ pub(super) fn run_git_stdout_bounded(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| Error::Git(format!("no se pudo iniciar Git: {e}")))?;
+        .map_err(|e| Error::Git(format!("failed to start Git: {e}")))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let exceeded = Arc::new(AtomicBool::new(false));
@@ -670,7 +667,7 @@ fn validate_remote_destination(value: &str) -> Result<()> {
     if let Some(ip) = parsed_ip {
         if !is_public_ip(ip) {
             return Err(Error::InvalidRemote(format!(
-                "dirección IP privada o reservada bloqueada: {ip}; autorícela explícitamente con REPOCONTEXT_ALLOWED_REMOTE_HOSTS si es un Git privado legítimo"
+                "private or reserved IP address blocked: {ip}; explicitly allow with REPOCONTEXT_ALLOWED_REMOTE_HOSTS if legitimate private Git"
             )));
         }
         return Ok(());
@@ -684,14 +681,12 @@ fn validate_remote_destination(value: &str) -> Result<()> {
         || host_label.ends_with(".invalid")
     {
         return Err(Error::InvalidRemote(format!(
-            "host local/interno bloqueado por defecto: {host_label}; autorícelo con REPOCONTEXT_ALLOWED_REMOTE_HOSTS"
+            "local/internal host blocked by default: {host_label}; allow with REPOCONTEXT_ALLOWED_REMOTE_HOSTS"
         )));
     }
 
     let addresses = (host_label.as_str(), port).to_socket_addrs().map_err(|e| {
-        Error::InvalidRemote(format!(
-            "no se pudo resolver el host remoto {host_label}: {e}"
-        ))
+        Error::InvalidRemote(format!("failed to resolve remote host {host_label}: {e}"))
     })?;
     let mut found = false;
     for address in addresses {

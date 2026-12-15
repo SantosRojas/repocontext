@@ -33,12 +33,12 @@ pub fn load_project_config(root: &Path) -> Result<Option<ProjectConfig>> {
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(Error::Config(
-            "repocontext.toml debe ser un archivo regular y no un symlink".into(),
+            "repocontext.toml must be a regular file, not a symlink".into(),
         ));
     }
     if metadata.len() > MAX_PROJECT_CONFIG_BYTES {
         return Err(Error::Config(
-            "repocontext.toml supera el límite de 64 KiB".into(),
+            "repocontext.toml exceeds 64 KiB limit".into(),
         ));
     }
     let file = fs::File::open(&path).map_err(|e| crate::error::io_error(&path, e))?;
@@ -48,33 +48,32 @@ pub fn load_project_config(root: &Path) -> Result<Option<ProjectConfig>> {
         .map_err(|e| crate::error::io_error(&path, e))?;
     if bytes.len() as u64 > MAX_PROJECT_CONFIG_BYTES {
         return Err(Error::Config(
-            "repocontext.toml supera el límite de 64 KiB".into(),
+            "repocontext.toml exceeds 64 KiB limit".into(),
         ));
     }
     let content = String::from_utf8(bytes)
-        .map_err(|_| Error::Config("repocontext.toml debe contener UTF-8 válido".into()))?;
+        .map_err(|_| Error::Config("repocontext.toml must contain valid UTF-8".into()))?;
     let config: ProjectConfig =
         toml::from_str(&content).map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
     if config.secrets.custom_patterns.len() > 64 {
         return Err(Error::Config(
-            "secrets.custom_patterns admite como máximo 64 expresiones".into(),
+            "secrets.custom_patterns accepts at most 64 expressions".into(),
         ));
     }
     for pattern in &config.secrets.custom_patterns {
         if pattern.len() > 1024 {
             return Err(Error::Config(
-                "cada expresión custom de secretos está limitada a 1024 bytes".into(),
+                "each custom secret expression is limited to 1024 bytes".into(),
             ));
         }
         let regex = Regex::new(pattern)
-            .map_err(|e| Error::Config(format!("expresión de secreto inválida: {e}")))?;
+            .map_err(|e| Error::Config(format!("invalid secret expression: {e}")))?;
         if regex
             .find("")
             .is_some_and(|matched| matched.start() == matched.end())
         {
             return Err(Error::Config(
-                "las expresiones personalizadas de secretos no pueden coincidir con texto vacío"
-                    .into(),
+                "custom secret expressions cannot match empty text".into(),
             ));
         }
     }
@@ -105,7 +104,10 @@ custom_patterns = []
         .open(&path)
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
-                Error::Config(format!("{} ya existe; no se sobrescribió", path.display()))
+                Error::Config(format!(
+                    "{} already exists; not overwritten",
+                    path.display()
+                ))
             } else {
                 crate::error::io_error(&path, error)
             }

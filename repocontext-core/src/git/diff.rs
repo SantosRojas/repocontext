@@ -59,7 +59,7 @@ pub fn changed_files_since_with_options(
     )?;
     if diff.truncated {
         return Err(Error::LimitExceeded(format!(
-            "la lista de archivos cambiados supera {GIT_PATH_LIST_LIMIT} bytes; reduzca el rango del diff"
+            "changed file list exceeds {GIT_PATH_LIST_LIMIT} bytes; reduce diff range"
         )));
     }
     let mut changed: std::collections::BTreeSet<String> = split_nul_paths(&diff.bytes);
@@ -81,7 +81,7 @@ pub fn changed_files_since_with_options(
     ) {
         if untracked.truncated {
             return Err(Error::LimitExceeded(format!(
-                "la lista de archivos no rastreados supera {GIT_PATH_LIST_LIMIT} bytes"
+                "untracked file list exceeds {GIT_PATH_LIST_LIMIT} bytes"
             )));
         }
         changed.extend(split_nul_paths(&untracked.bytes));
@@ -142,7 +142,7 @@ pub(crate) fn collect_git_diff(
         )?;
         if status_output.truncated {
             warnings.push(format!(
-                "lista de archivos del diff truncada al superar {GIT_PATH_LIST_LIMIT} bytes"
+                "diff file list truncated after exceeding {GIT_PATH_LIST_LIMIT} bytes"
             ));
         }
         let status_bytes = if status_output.truncated {
@@ -210,7 +210,7 @@ pub(crate) fn collect_git_diff(
     ) {
         if untracked_output.truncated {
             warnings.push(format!(
-                "lista de archivos no rastreados truncada al superar {GIT_PATH_LIST_LIMIT} bytes"
+                "untracked file list truncated after exceeding {GIT_PATH_LIST_LIMIT} bytes"
             ));
         }
         let untracked_bytes = if untracked_output.truncated {
@@ -251,7 +251,7 @@ pub(crate) fn collect_git_diff(
     }
 
     for path in sensitive_omitted {
-        warnings.push(format!("diff de archivo sensible omitido: {path}"));
+        warnings.push(format!("diff of sensitive file omitted: {path}"));
     }
 
     Ok(CollectedGitDiff {

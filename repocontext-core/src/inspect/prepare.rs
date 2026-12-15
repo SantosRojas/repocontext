@@ -158,7 +158,7 @@ pub fn prepare_repository(
                     push_report_warning(
                         &mut walk_warnings,
                         format!(
-                            "{} es un puntero LFS; el contenido real no se descargó ni se incluye en el contexto",
+                            "{} is an LFS pointer; real content was not downloaded and is not included in the context",
                             file.discovered.relative
                         ),
                     );
@@ -170,7 +170,7 @@ pub fn prepare_repository(
                 push_report_warning(
                     &mut walk_warnings,
                     format!(
-                        "{} ({} bytes) supera max_file_bytes={}; omitido",
+                        "{} ({} bytes) exceeds max_file_bytes={}; omitted",
                         path, file.bytes, effective.max_file_bytes
                     ),
                 );
@@ -178,23 +178,23 @@ pub fn prepare_repository(
             PrepareOutcome::Sensitive(path) => {
                 push_report_warning(
                     &mut walk_warnings,
-                    format!("{} bloqueado: archivo sensible", path),
+                    format!("{} blocked: sensitive file", path),
                 );
             }
             PrepareOutcome::Binary(path) => {
                 walk_binary_files += 1;
-                push_report_warning(&mut walk_warnings, format!("{} es binario; omitido", path));
+                push_report_warning(&mut walk_warnings, format!("{} is binary; omitted", path));
             }
             PrepareOutcome::InvalidUtf8(path) => {
                 push_report_warning(
                     &mut walk_warnings,
-                    format!("{} no es UTF-8 válido; omitido", path),
+                    format!("{} is not valid UTF-8; omitted", path),
                 );
             }
             PrepareOutcome::Error(err) => {
                 push_report_warning(
                     &mut walk_warnings,
-                    format!("{} error de lectura: {}", file.relative, err),
+                    format!("{} read error: {}", file.relative, err),
                 );
             }
             PrepareOutcome::Omitted(path, reason) => {
@@ -270,16 +270,13 @@ pub fn prepare_repository(
     if resolved.path.join(".gitmodules").is_file() {
         push_report_warning(
             &mut report.warnings,
-            "se detectó .gitmodules; los contenidos de submódulos no se expanden (se requiere clonarlos por separado)".into(),
+            ".gitmodules detected; submodule contents are not expanded (separate clone required)"
+                .into(),
         );
     }
 
     for path in sensitive_files {
-        push_omitted(
-            &mut report,
-            path.to_string(),
-            "archivo sensible".to_string(),
-        );
+        push_omitted(&mut report, path.to_string(), "sensitive file".to_string());
     }
 
     // Merge omitted items from the walk phase (e.g., lockfiles)
@@ -294,7 +291,7 @@ pub fn prepare_repository(
             push_omitted(
                 &mut report,
                 file.discovered.relative.clone().to_string(),
-                "pre-lectura".to_string(),
+                "pre-read".to_string(),
             );
             continue;
         }
@@ -339,10 +336,7 @@ pub fn prepare_repository(
     if omitted_count > 0 {
         push_report_warning(
             &mut report.warnings,
-            format!(
-                "{} archivos omitidos por presupuesto de lectura/tokens",
-                omitted_count
-            ),
+            format!("{} files omitted due to read/token budget", omitted_count),
         );
     }
 
@@ -509,7 +503,7 @@ pub fn push_report_warning(warnings: &mut Vec<String>, warning: String) {
     if warnings.len() < MAX_WARNINGS - 1 {
         warnings.push(warning);
     } else if warnings.len() == MAX_WARNINGS - 1 {
-        warnings.push("Se omitieron advertencias adicionales por el límite de reporte.".into());
+        warnings.push("Additional warnings omitted due to report limit.".into());
     }
 }
 
@@ -520,7 +514,7 @@ pub fn push_omitted(report: &mut PackReport, path: impl Into<String>, reason: im
             report.omitted_truncated = true;
             push_report_warning(
                 &mut report.warnings,
-                format!("lista de archivos omitidos truncada en {MAX_OMITTED} entradas"),
+                format!("omitted file list truncated at {MAX_OMITTED} entries"),
             );
         }
         return;
@@ -535,7 +529,7 @@ pub fn push_omitted(report: &mut PackReport, path: impl Into<String>, reason: im
         report.omitted_truncated = true;
         push_report_warning(
             &mut report.warnings,
-            format!("lista de archivos omitidos truncada en {MAX_OMITTED} entradas"),
+            format!("omitted file list truncated at {MAX_OMITTED} entries"),
         );
     }
 }
@@ -973,11 +967,11 @@ pub fn is_lfs_pointer(text: &str) -> bool {
 fn download_lfs_content(file_path: &Path, pointer_text: &str) -> Result<String> {
     // Extract OID from pointer (used for validation, not directly in download)
     let _oid = extract_lfs_oid(pointer_text)
-        .ok_or_else(|| Error::Processing("no se pudo extraer OID del puntero LFS".into()))?;
+        .ok_or_else(|| Error::Processing("failed to extract OID from LFS pointer".into()))?;
 
     // Get the repository root (parent of .git directory)
     let repo_root = find_git_root(file_path)
-        .ok_or_else(|| Error::Processing("no se encontró repositorio Git para LFS".into()))?;
+        .ok_or_else(|| Error::Processing("no Git repository found for LFS".into()))?;
 
     // Try git lfs checkout for the specific file
     let output = std::process::Command::new("git")

@@ -31,25 +31,23 @@ pub fn search_repository(
 ) -> Result<SearchResult> {
     let started = Instant::now();
     if options.query.trim().is_empty() {
-        return Err(Error::Processing(
-            "la consulta de búsqueda no puede estar vacía".into(),
-        ));
+        return Err(Error::Processing("search query cannot be empty".into()));
     }
     if options.query.len() > 1024 {
         return Err(Error::LimitExceeded(
-            "la consulta de búsqueda supera 1024 bytes".into(),
+            "search query exceeds 1024 bytes".into(),
         ));
     }
     let max_results = options.max_results.clamp(1, 1000);
     let context_lines = options.context_lines.min(10);
     if options.max_scanned_bytes == Some(0) {
         return Err(Error::LimitExceeded(
-            "max_scanned_bytes debe ser mayor que cero".into(),
+            "max_scanned_bytes must be greater than zero".into(),
         ));
     }
     if options.timeout_ms == Some(0) {
         return Err(Error::LimitExceeded(
-            "timeout_ms debe ser mayor que cero".into(),
+            "timeout_ms must be greater than zero".into(),
         ));
     }
     let resolved = resolve_source(RepoSource::parse(source, revision)?)?;

@@ -22,8 +22,8 @@ pub use compress::extract_symbols_outline;
 pub use config::{ProjectConfig, load_project_config, write_default_config};
 pub use embeddings::{
     EmbeddingCache, EmbeddingCacheStats, SemanticEmbedder, clear_embedding_cache,
-    cosine_similarity, embedding_cache_quota_bytes, embedding_cache_stats,
-    enforce_embedding_cache_quota, rerank_by_semantic_similarity,
+    cosine_similarity, embedding_cache_dir, embedding_cache_quota_bytes, embedding_cache_stats,
+    enforce_embedding_cache_quota, rerank_by_semantic_similarity, verify_file_sha256,
 };
 pub use error::{Error, ErrorCode, Result};
 pub use git::{

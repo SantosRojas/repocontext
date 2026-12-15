@@ -20,6 +20,7 @@ use repocontext_core::{
     pack_repository_with_overrides, read_file_range, read_filtered_file, relativize_to_root,
     search_repository, write_default_config,
 };
+use serde::Serialize;
 use tracing_subscriber::EnvFilter;
 
 mod guide;
@@ -66,8 +67,9 @@ enum Commands {
     /// Read a local file safely and redact secrets.
     #[command(after_help = guide::READ_EXAMPLES)]
     Read {
-        /// Repository root that bounds the file access.
-        root: PathBuf,
+        /// Repository root that bounds the file access (inferred from file path if omitted).
+        #[arg(long)]
+        root: Option<PathBuf>,
         /// File to read (relative to the root, or absolute inside it).
         path: PathBuf,
         /// Maximum file size in bytes (default 1 MiB; hard cap 10 MiB).
@@ -86,8 +88,9 @@ enum Commands {
     /// Read a bounded line range from a local file.
     #[command(after_help = guide::READ_RANGE_EXAMPLES)]
     ReadRange {
-        /// Repository root that bounds the file access.
-        root: PathBuf,
+        /// Repository root that bounds the file access (inferred from file path if omitted).
+        #[arg(long)]
+        root: Option<PathBuf>,
         /// File to read (relative to the root, or absolute inside it).
         path: PathBuf,
         /// First line to return (1-based).
@@ -119,6 +122,13 @@ enum Commands {
     /// Inspect or clean cached Git mirrors, embedding vectors and model assets.
     #[command(after_help = guide::CACHE_EXAMPLES)]
     Cache(CacheArgs),
+    /// Diagnose git, model, caches, and configuration.
+    #[command(after_help = guide::DOCTOR_EXAMPLES)]
+    Doctor {
+        /// Emit JSON instead of plain text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Start the MCP server (stdio by default).
     #[command(after_help = guide::MCP_EXAMPLES)]
     Mcp(McpArgs),
@@ -557,7 +567,7 @@ fn main() -> anyhow::Result<()> {
             path,
             max_bytes,
             no_redact,
-        } => cmd_read(&root, &path, max_bytes, !no_redact),
+        } => cmd_read(root.as_deref(), &path, max_bytes, !no_redact),
         Commands::Search(args) => cmd_search(args),
         Commands::List(args) => cmd_list(args),
         Commands::ReadRange {
@@ -566,11 +576,12 @@ fn main() -> anyhow::Result<()> {
             start_line,
             end_line,
             max_bytes,
-        } => cmd_read_range(&root, &path, start_line, end_line, max_bytes),
+        } => cmd_read_range(root.as_deref(), &path, start_line, end_line, max_bytes),
         Commands::Diff(args) => cmd_diff(args),
         Commands::Init { path } => cmd_init(&path),
         Commands::Guide { json } => cmd_guide(json),
         Commands::Cache(args) => cmd_cache(args),
+        Commands::Doctor { json } => cmd_doctor(json),
         Commands::Mcp(args) => cmd_mcp(args),
     }
 }
@@ -998,24 +1009,35 @@ fn infer_outline_root(path: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-fn cmd_read(root: &Path, path: &Path, max_bytes: u64, redact: bool) -> anyhow::Result<()> {
-    let content = read_filtered_file(root, path, max_bytes, redact)?;
+fn cmd_read(root: Option<&Path>, path: &Path, max_bytes: u64, redact: bool) -> anyhow::Result<()> {
+    let resolved_root = resolve_root(root, path);
+    let content = read_filtered_file(&resolved_root, path, max_bytes, redact)?;
     write_stdout(content.as_bytes())?;
     Ok(())
 }
 
 fn cmd_read_range(
-    root: &Path,
+    root: Option<&Path>,
     path: &Path,
     start_line: usize,
     end_line: usize,
     max_bytes: u64,
 ) -> anyhow::Result<()> {
-    let slice = read_file_range(root, path, start_line, end_line, max_bytes)
+    let resolved_root = resolve_root(root, path);
+    let slice = read_file_range(&resolved_root, path, start_line, end_line, max_bytes)
         .context("failed to read the requested range")?;
     let payload = format!("{}\n", serde_json::to_string_pretty(&slice)?);
     write_stdout(payload.as_bytes())?;
     Ok(())
+}
+
+/// Resolves the repository root for read/read-range commands.
+/// If root is explicitly provided, use it. Otherwise infer from the file path.
+fn resolve_root(explicit_root: Option<&Path>, file_path: &Path) -> PathBuf {
+    if let Some(root) = explicit_root {
+        return root.to_path_buf();
+    }
+    infer_outline_root(file_path)
 }
 
 fn cmd_search(args: SearchArgs) -> anyhow::Result<()> {
@@ -1251,6 +1273,345 @@ fn cmd_guide(json: bool) -> anyhow::Result<()> {
         return Ok(());
     }
     write_stdout(guide::render_text().as_bytes())
+}
+
+/// Runs diagnostics for git, model, caches, and configuration.
+fn cmd_doctor(json: bool) -> anyhow::Result<()> {
+    use repocontext_core::{embedding_cache_stats, git_cache_stats};
+    use std::process::Command;
+
+    #[derive(Serialize)]
+    struct DoctorReport {
+        git: GitCheck,
+        model: ModelCheck,
+        caches: CacheCheck,
+        config: ConfigCheck,
+        mcp: McpCheck,
+    }
+
+    #[derive(Serialize)]
+    struct GitCheck {
+        available: bool,
+        version: Option<String>,
+        error: Option<String>,
+    }
+
+    #[derive(Serialize)]
+    struct ModelCheck {
+        model_cached: bool,
+        tokenizer_cached: bool,
+        model_path: Option<String>,
+        tokenizer_path: Option<String>,
+        model_sha256_ok: Option<bool>,
+        tokenizer_sha256_ok: Option<bool>,
+        error: Option<String>,
+    }
+
+    #[derive(Serialize)]
+    struct CacheCheck {
+        git: CacheDetail,
+        embeddings: CacheDetail,
+    }
+
+    #[derive(Serialize)]
+    struct CacheDetail {
+        directory: String,
+        exists: bool,
+        count: usize,
+        size_bytes: u64,
+        quota_bytes: u64,
+        error: Option<String>,
+    }
+
+    #[derive(Serialize)]
+    struct ConfigCheck {
+        repocontext_toml_exists: bool,
+        repocontext_toml_path: Option<String>,
+        warnings: Vec<String>,
+    }
+
+    #[derive(Serialize)]
+    struct McpCheck {
+        stdin_is_tty: bool,
+        stdout_is_tty: bool,
+        stderr_is_tty: bool,
+    }
+
+    // Git check
+    let git_check = match Command::new("git").arg("--version").output() {
+        Ok(output) if output.status.success() => {
+            let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            GitCheck {
+                available: true,
+                version: Some(version),
+                error: None,
+            }
+        }
+        Ok(output) => {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            GitCheck {
+                available: false,
+                version: None,
+                error: Some(err),
+            }
+        }
+        Err(e) => GitCheck {
+            available: false,
+            version: None,
+            error: Some(e.to_string()),
+        },
+    };
+
+    // Model check
+    let embeddings_dir = repocontext_core::embedding_cache_dir();
+    let model_path = embeddings_dir.join("all-MiniLM-L6-v2.onnx");
+    let tokenizer_path = embeddings_dir.join("tokenizer.json");
+    let model_cached = model_path.exists();
+    let tokenizer_cached = tokenizer_path.exists();
+
+    const MODEL_SHA256: &str = "6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452";
+    const MODEL_SIZE: u64 = 90_405_214;
+    const TOKENIZER_SHA256: &str =
+        "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037";
+    const TOKENIZER_SIZE: u64 = 466_247;
+
+    let model_sha256_ok = if model_cached {
+        Some(
+            repocontext_core::verify_file_sha256(&model_path, MODEL_SHA256, MODEL_SIZE)
+                .unwrap_or(false),
+        )
+    } else {
+        None
+    };
+    let tokenizer_sha256_ok = if tokenizer_cached {
+        Some(
+            repocontext_core::verify_file_sha256(&tokenizer_path, TOKENIZER_SHA256, TOKENIZER_SIZE)
+                .unwrap_or(false),
+        )
+    } else {
+        None
+    };
+
+    let model_check = ModelCheck {
+        model_cached,
+        tokenizer_cached,
+        model_path: Some(model_path.display().to_string()),
+        tokenizer_path: Some(tokenizer_path.display().to_string()),
+        model_sha256_ok,
+        tokenizer_sha256_ok,
+        error: None,
+    };
+
+    // Cache check
+    let git_cache = git_cache_stats().ok();
+    let embeddings_cache = embedding_cache_stats().ok();
+
+    let git_dir = git_cache
+        .as_ref()
+        .map(|c| c.directory.display().to_string())
+        .unwrap_or_default();
+    let git_exists = git_cache
+        .as_ref()
+        .map(|c| c.mirror_count > 0 || c.total_bytes > 0)
+        .unwrap_or(false);
+    let git_count = git_cache.as_ref().map(|c| c.mirror_count).unwrap_or(0);
+    let git_size = git_cache.as_ref().map(|c| c.total_bytes).unwrap_or(0);
+    let git_quota = git_cache.as_ref().map(|c| c.quota_bytes).unwrap_or(0);
+
+    let emb_dir = embeddings_cache
+        .as_ref()
+        .map(|c| c.directory.display().to_string())
+        .unwrap_or_default();
+    let emb_exists = embeddings_cache
+        .as_ref()
+        .map(|c| c.repo_count > 0 || c.total_bytes > 0)
+        .unwrap_or(false);
+    let emb_count = embeddings_cache.as_ref().map(|c| c.repo_count).unwrap_or(0);
+    let emb_size = embeddings_cache
+        .as_ref()
+        .map(|c| c.total_bytes)
+        .unwrap_or(0);
+    let emb_quota = embeddings_cache
+        .as_ref()
+        .map(|c| c.quota_bytes)
+        .unwrap_or(0);
+
+    let cache_check = CacheCheck {
+        git: CacheDetail {
+            directory: git_dir,
+            exists: git_exists,
+            count: git_count,
+            size_bytes: git_size,
+            quota_bytes: git_quota,
+            error: None,
+        },
+        embeddings: CacheDetail {
+            directory: emb_dir,
+            exists: emb_exists,
+            count: emb_count,
+            size_bytes: emb_size,
+            quota_bytes: emb_quota,
+            error: None,
+        },
+    };
+
+    // Config check
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let config_path = cwd.join("repocontext.toml");
+    let config_check = ConfigCheck {
+        repocontext_toml_exists: config_path.exists(),
+        repocontext_toml_path: if config_path.exists() {
+            Some(config_path.display().to_string())
+        } else {
+            None
+        },
+        warnings: Vec::new(),
+    };
+
+    // MCP check
+    use std::io::{IsTerminal, stderr, stdin, stdout};
+    let mcp_check = McpCheck {
+        stdin_is_tty: stdin().is_terminal(),
+        stdout_is_tty: stdout().is_terminal(),
+        stderr_is_tty: stderr().is_terminal(),
+    };
+
+    let report = DoctorReport {
+        git: git_check,
+        model: model_check,
+        caches: cache_check,
+        config: config_check,
+        mcp: mcp_check,
+    };
+
+    if json {
+        let payload = format!("{}\n", serde_json::to_string_pretty(&report)?);
+        write_stdout(payload.as_bytes())?;
+        return Ok(());
+    }
+
+    // Human-readable output
+    eprintln!("repocontext doctor");
+    eprintln!("==================");
+    eprintln!();
+
+    // Git
+    eprintln!("Git:");
+    eprintln!(
+        "  Available: {}",
+        if report.git.available { "yes" } else { "no" }
+    );
+    if let Some(v) = &report.git.version {
+        eprintln!("  Version: {v}");
+    }
+    if let Some(e) = &report.git.error {
+        eprintln!("  Error: {e}");
+    }
+    eprintln!();
+
+    // Model
+    eprintln!("Embedding model (all-MiniLM-L6-v2):");
+    eprintln!(
+        "  Model cached: {}",
+        if report.model.model_cached {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    eprintln!(
+        "  Tokenizer cached: {}",
+        if report.model.tokenizer_cached {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    if let Some(p) = &report.model.model_path {
+        eprintln!("  Model path: {p}");
+    }
+    if let Some(p) = &report.model.tokenizer_path {
+        eprintln!("  Tokenizer path: {p}");
+    }
+    if let Some(ok) = report.model.model_sha256_ok {
+        eprintln!("  Model SHA-256: {}", if ok { "OK" } else { "MISMATCH" });
+    }
+    if let Some(ok) = report.model.tokenizer_sha256_ok {
+        eprintln!(
+            "  Tokenizer SHA-256: {}",
+            if ok { "OK" } else { "MISMATCH" }
+        );
+    }
+    eprintln!();
+
+    // Caches
+    eprintln!("Caches:");
+    eprintln!("  Git mirrors:");
+    eprintln!("    Directory: {}", report.caches.git.directory);
+    eprintln!(
+        "    Exists: {}",
+        if report.caches.git.exists {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    eprintln!("    Mirrors: {}", report.caches.git.count);
+    eprintln!(
+        "    Size: {} bytes ({:.2} MiB)",
+        report.caches.git.size_bytes,
+        report.caches.git.size_bytes as f64 / (1024.0 * 1024.0)
+    );
+    eprintln!(
+        "    Quota: {} bytes ({:.2} MiB)",
+        report.caches.git.quota_bytes,
+        report.caches.git.quota_bytes as f64 / (1024.0 * 1024.0)
+    );
+    eprintln!("  Embeddings:");
+    eprintln!("    Directory: {}", report.caches.embeddings.directory);
+    eprintln!(
+        "    Exists: {}",
+        if report.caches.embeddings.exists {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    eprintln!("    Repositories: {}", report.caches.embeddings.count);
+    eprintln!(
+        "    Size: {} bytes ({:.2} MiB)",
+        report.caches.embeddings.size_bytes,
+        report.caches.embeddings.size_bytes as f64 / (1024.0 * 1024.0)
+    );
+    eprintln!(
+        "    Quota: {} bytes ({:.2} MiB)",
+        report.caches.embeddings.quota_bytes,
+        report.caches.embeddings.quota_bytes as f64 / (1024.0 * 1024.0)
+    );
+    eprintln!();
+
+    // Config
+    eprintln!("Configuration:");
+    eprintln!(
+        "  repocontext.toml: {}",
+        if report.config.repocontext_toml_exists {
+            "found"
+        } else {
+            "not found"
+        }
+    );
+    if let Some(p) = &report.config.repocontext_toml_path {
+        eprintln!("  Path: {p}");
+    }
+    eprintln!();
+
+    // MCP
+    eprintln!("MCP stdio:");
+    eprintln!("  stdin is TTY: {}", report.mcp.stdin_is_tty);
+    eprintln!("  stdout is TTY: {}", report.mcp.stdout_is_tty);
+    eprintln!("  stderr is TTY: {}", report.mcp.stderr_is_tty);
+
+    Ok(())
 }
 
 fn cmd_mcp(args: McpArgs) -> anyhow::Result<()> {

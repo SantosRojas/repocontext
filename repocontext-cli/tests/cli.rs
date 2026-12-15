@@ -4,6 +4,12 @@ fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_repocontext"))
 }
 
+fn bin_in(dir: &std::path::Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_repocontext"));
+    cmd.current_dir(dir);
+    cmd
+}
+
 #[test]
 fn cli_pack_tree_audit_outline_read_init_work_end_to_end() {
     let repo = tempfile::tempdir().unwrap();
@@ -16,19 +22,27 @@ fn cli_pack_tree_audit_outline_read_init_work_end_to_end() {
     fs::write(repo.path().join(".env"), "DB_PASS=never-leak-me\n").unwrap();
 
     // init
-    let init_out = bin().args(["init"]).arg(repo.path()).output().unwrap();
+    let init_out = bin_in(repo.path())
+        .args(["init"])
+        .arg(".")
+        .output()
+        .unwrap();
     assert!(init_out.status.success(), "{:?}", init_out);
     assert!(repo.path().join("repocontext.toml").exists());
 
     // Second init must refuse to overwrite
-    let init_again = bin().args(["init"]).arg(repo.path()).output().unwrap();
+    let init_again = bin_in(repo.path())
+        .args(["init"])
+        .arg(".")
+        .output()
+        .unwrap();
     assert!(!init_again.status.success());
 
     // pack to file in markdown mode with --quiet
     let out_file = repo.path().join("packed.md");
-    let pack_out = bin()
+    let pack_out = bin_in(repo.path())
         .arg("pack")
-        .arg(repo.path())
+        .arg(".")
         .args([
             "--format",
             "md",
@@ -51,9 +65,9 @@ fn cli_pack_tree_audit_outline_read_init_work_end_to_end() {
     assert!(!packed.contains("never-leak-me"));
 
     // tree --json
-    let tree_out = bin()
+    let tree_out = bin_in(repo.path())
         .arg("tree")
-        .arg(repo.path())
+        .arg(".")
         .args([
             "--json",
             "--exclude",
@@ -68,9 +82,9 @@ fn cli_pack_tree_audit_outline_read_init_work_end_to_end() {
     assert_eq!(tree_json["file_count"], 1);
 
     // audit --format table
-    let audit_out = bin()
+    let audit_out = bin_in(repo.path())
         .arg("audit")
-        .arg(repo.path())
+        .arg(".")
         .args([
             "--format",
             "table",
@@ -87,9 +101,9 @@ fn cli_pack_tree_audit_outline_read_init_work_end_to_end() {
     assert!(audit_text.contains("src/lib.rs"));
 
     // outline
-    let outline_out = bin()
+    let outline_out = bin_in(repo.path())
         .arg("outline")
-        .arg(repo.path().join("src/lib.rs"))
+        .arg("src/lib.rs")
         .output()
         .unwrap();
     assert!(outline_out.status.success(), "{:?}", outline_out);
@@ -98,10 +112,9 @@ fn cli_pack_tree_audit_outline_read_init_work_end_to_end() {
     assert_eq!(outline_json["path"], "src/lib.rs");
     assert!(!outline_json["items"].as_array().unwrap().is_empty());
 
-    // read redacts secrets by default
-    let read_out = bin()
+    // read redacts secrets by default (root inferred from file path)
+    let read_out = bin_in(repo.path())
         .arg("read")
-        .arg(repo.path())
         .arg("src/lib.rs")
         .output()
         .unwrap();
@@ -111,7 +124,10 @@ fn cli_pack_tree_audit_outline_read_init_work_end_to_end() {
     assert!(!read_text.contains("super-secret-cli-value"));
 
     // cache info
-    let cache_out = bin().args(["cache", "info"]).output().unwrap();
+    let cache_out = bin_in(repo.path())
+        .args(["cache", "info"])
+        .output()
+        .unwrap();
     assert!(cache_out.status.success(), "{:?}", cache_out);
     assert!(String::from_utf8_lossy(&cache_out.stdout).contains("Cache dir:"));
 }
@@ -127,9 +143,9 @@ fn cli_search_list_and_read_range_return_structured_output() {
     .unwrap();
     fs::write(repo.path().join("notes.txt"), "hello world\nsecond line\n").unwrap();
 
-    let search_out = bin()
+    let search_out = bin_in(repo.path())
         .arg("search")
-        .arg(repo.path())
+        .arg(".")
         .args(["START"])
         .output()
         .unwrap();
@@ -140,9 +156,9 @@ fn cli_search_list_and_read_range_return_structured_output() {
     assert_eq!(search_json["case_sensitive"], false);
 
     // Local persistent search index prefilter works through the CLI.
-    let indexed_out = bin()
+    let indexed_out = bin_in(repo.path())
         .arg("search")
-        .arg(repo.path())
+        .arg(".")
         .args(["START", "--use-index"])
         .output()
         .unwrap();
@@ -154,9 +170,9 @@ fn cli_search_list_and_read_range_return_structured_output() {
 
     // Cross-session cache index path also prefiltered with an isolated cache dir.
     let cache = tempfile::tempdir().unwrap();
-    let cross_out = bin()
+    let cross_out = bin_in(repo.path())
         .arg("search")
-        .arg(repo.path())
+        .arg(".")
         .args(["START", "--use-cross-session-index"])
         .env("LOCALAPPDATA", cache.path())
         .env("XDG_CACHE_HOME", cache.path())
@@ -167,9 +183,9 @@ fn cli_search_list_and_read_range_return_structured_output() {
     assert_eq!(cross_json["matches"][0]["path"], "src/lib.rs");
     assert_eq!(cross_json["index_prefiltered"], true);
 
-    let list_out = bin()
+    let list_out = bin_in(repo.path())
         .arg("list")
-        .arg(repo.path())
+        .arg(".")
         .args(["--json", "--limit", "1"])
         .output()
         .unwrap();
@@ -178,9 +194,8 @@ fn cli_search_list_and_read_range_return_structured_output() {
     assert_eq!(list_json["files"].as_array().unwrap().len(), 1);
     assert_eq!(list_json["truncated"], true);
 
-    let range_out = bin()
+    let range_out = bin_in(repo.path())
         .arg("read-range")
-        .arg(repo.path())
         .arg("notes.txt")
         .args(["--start-line", "2", "--end-line", "2"])
         .output()
@@ -199,9 +214,9 @@ fn cli_pack_supports_json_split_output_and_changed_since() {
     fs::write(repo.path().join("b.txt"), "beta ".repeat(40)).unwrap();
 
     // JSON format to stdout
-    let json_out = bin()
+    let json_out = bin_in(repo.path())
         .arg("pack")
-        .arg(repo.path())
+        .arg(".")
         .args(["--format", "json", "--deterministic", "--quiet"])
         .output()
         .unwrap();
@@ -214,9 +229,9 @@ fn cli_pack_supports_json_split_output_and_changed_since() {
     // Split output into parts
     let out_dir = tempfile::tempdir().unwrap();
     let base = out_dir.path().join("bundle.json");
-    let split_out = bin()
+    let split_out = bin_in(repo.path())
         .arg("pack")
-        .arg(repo.path())
+        .arg(".")
         .args([
             "--format",
             "json",
@@ -257,9 +272,9 @@ fn cli_pack_supports_json_split_output_and_changed_since() {
     fs::write(repo.path().join("b.txt"), "beta updated\n").unwrap();
     fs::write(repo.path().join("c.txt"), "brand new untracked\n").unwrap();
 
-    let diff_out = bin()
+    let diff_out = bin_in(repo.path())
         .arg("pack")
-        .arg(repo.path())
+        .arg(".")
         .args([
             "--changed-since",
             "HEAD",

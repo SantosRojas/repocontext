@@ -93,7 +93,7 @@ fn omitted_list_reports_truncation() {
             .report
             .warnings
             .iter()
-            .any(|warning| warning.contains("omitidos truncada")),
+            .any(|warning| warning.contains("omitted file list truncated")),
         "{:?}",
         result.report.warnings
     );
@@ -156,7 +156,7 @@ fn tight_token_budget_stops_reading_after_the_pre_read_cap() {
             .report
             .omitted
             .iter()
-            .any(|entry| entry.reason.contains("pre-lectura")),
+            .any(|entry| entry.reason.contains("pre-read")),
         "{:?}",
         result.report.omitted
     );

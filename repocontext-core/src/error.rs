@@ -35,29 +35,29 @@ impl std::fmt::Display for ErrorCode {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("ruta no válida: {0}")]
+    #[error("invalid path: {0}")]
     InvalidPath(PathBuf),
-    #[error("la ruta está fuera de las raíces permitidas: {0}")]
+    #[error("path is outside allowed roots: {0}")]
     PathOutsideRoot(PathBuf),
-    #[error("no se permite seguir enlaces simbólicos: {0}")]
+    #[error("following symlinks is not allowed: {0}")]
     SymlinkNotAllowed(PathBuf),
-    #[error("argumento no válido: {0}")]
+    #[error("invalid argument: {0}")]
     InvalidArgument(String),
-    #[error("origen remoto no permitido: {0}")]
+    #[error("remote origin not allowed: {0}")]
     InvalidRemote(String),
-    #[error("falló Git: {0}")]
+    #[error("git failed: {0}")]
     Git(String),
-    #[error("no se pudo leer {path}: {source}")]
+    #[error("failed to read {path}: {source}")]
     Io {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    #[error("configuración inválida: {0}")]
+    #[error("invalid configuration: {0}")]
     Config(String),
-    #[error("límite de recursos excedido: {0}")]
+    #[error("resource limit exceeded: {0}")]
     LimitExceeded(String),
-    #[error("no se pudo procesar el contenido: {0}")]
+    #[error("failed to process content: {0}")]
     Processing(String),
 }
 
