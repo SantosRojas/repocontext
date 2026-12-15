@@ -6,6 +6,12 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 ## [Unreleased]
 
+### Added
+- **Re-ranking semántico opcional (`--semantic` / `semantic`)**: `pack`, `audit` y `search` pueden reordenar archivos por similitud coseno usando `all-MiniLM-L6-v2` con ONNX Runtime (`ort`) y `tokenizers`; las herramientas MCP `pack_repository`, `audit_context_tokens` y `search_repository` aceptan `semantic: true`. La caché de embeddings por repositorio se guarda en `dirs::cache_dir()/repocontext/embeddings` (override `REPOCONTEXT_EMBEDDINGS_DIR`).
+
+### Fixed
+- **Modo semántico seguro y determinista**: `--semantic` es un flag booleano sin valor; el modelo ONNX Runtime se enlaza estáticamente (sin `load-dynamic` incompatible con DLLs del sistema) y `tokenizers` ya no arrastra características innecesarias; la inferencia envía `token_type_ids`, usa longitud dinámica y mean pooling ponderado por `attention_mask`; las muestras y truncados son UTF-8-safe; el orden es determinista con desempate por índice original, conserva todos los archivos y solo embebe hasta 100; la caché usa mtime en nanosegundos, escritura atómica y pruebas aisladas; las descargas tienen timeouts y escritura atómica; los fallos de `pack` se reportan en `report.warnings` con fallback al orden heurístico; `semantic` en `repocontext.toml` se ignora (solo operador) y `PackConfig.include_lfs` recupera su tipo booleano y precedencia correcta.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

@@ -7,6 +7,7 @@
 - Respeto a `.gitignore`, `.ignore`, reglas Git globales y `.repocontextignore`.
 - Redacción de secretos, exclusión de archivos sensibles, control de symlinks y límites de recursos.
 - Conteo de tokens exacto para perfiles BPE conocidos de OpenAI y estimación explícita para otros modelos.
+- Re-ranking semántico opcional (`--semantic`) con embeddings ONNX locales (`all-MiniLM-L6-v2`).
 - MCP `stdio`: tools, resources y prompts para Claude Code, OpenCode y Antigravity.
 - Workspace Cargo separado en dominio (`core`), adaptador MCP y CLI.
 
@@ -22,6 +23,7 @@
 | AST | `tree-sitter` 0.27.2 + 16 lenguajes (Rust, Python, JS/TS/TSX, Go, Java, C#, C/C++, PHP, Ruby, Bash, Kotlin, Swift, Scala) |
 | Conteo BPE | `tiktoken-rs` 0.12.1 |
 | Runtime MCP | `tokio` |
+| Re-ranking semántico | `ort` 2.0.0-rc.15 (ONNX Runtime 1.31 estático), `tokenizers` 0.20, `reqwest` 0.12 (descarga de modelo) |
 | Errores y serialización | `thiserror`, `anyhow`, `serde`, `toml` |
 
 Las versiones se centralizan en el `Cargo.toml` raíz. El archivo `Cargo.lock` se genera en el primer build y debe incorporarse al repositorio para reproducir exactamente las dependencias resueltas.
@@ -30,7 +32,7 @@ Las versiones se centralizan en el `Cargo.toml` raíz. El archivo `Cargo.lock` s
 
 - Rust 1.90 o posterior (edition 2024).
 - Git instalado y accesible por `PATH` para analizar repositorios remotos y obtener metadatos Git.
-- Acceso de red solo cuando se consulta un remoto no almacenado en caché.
+- Acceso de red solo cuando se consulta un remoto no almacenado en caché o, con `--semantic`, la primera vez que se descarga el modelo de embeddings (~90 MB desde Hugging Face). El modelo y el tokenizer se guardan en `dirs::cache_dir()/repocontext/embeddings`; puedes cambiar esa ubicación con `REPOCONTEXT_EMBEDDINGS_DIR`.
 
 ## 2. Compilar e instalar
 
@@ -136,6 +138,25 @@ Cuando `--max-tokens` es limitado, el presupuesto se asigna por relevancia (mani
 
 En `--changed-since`, la detección de renames está desactivada por defecto (más rápida y estable); añade `--find-renames` para que Git detecte movimientos. El conjunto devuelto sigue ordenado y un rename aparece como su ruta destino.
 
+### Re-ranking semántico opcional
+
+```bash
+# Empaquetar priorizando archivos relacionados con el foco semántico
+repocontext pack ./proyecto --focus "autenticación de usuarios" --semantic --format xml --output contexto.xml
+
+# En búsqueda, ordenar los archivos candidatos antes de aplicar el límite de resultados
+repocontext search ./proyecto "verificación de contraseña" --semantic
+```
+
+`--semantic` es un flag booleano (sin valor) y está desactivado por defecto; aplica a `pack`, `audit` y `search`. Usa el modelo local `all-MiniLM-L6-v2` (embeddings de 384 dimensiones) mediante ONNX Runtime y:
+
+- Descarga el modelo (~90 MB) y `tokenizer.json` (~466 KB) la primera vez, con timeouts de conexión/descarga y escritura atómica. La caché de embeddings por repositorio se invalida por ruta, tamaño y mtime en nanosegundos.
+- Embebe como máximo los primeros 100 archivos de cada invocación y solo una muestra UTF-8 de los primeros 8 KiB de cada archivo. Los archivos no embebidos no se eliminan: se conservan tras los reordenados en su orden original.
+- En `pack` y `audit` usa `--focus` como consulta (o `"important code"` si no se indicó foco); en `search` usa la consulta de búsqueda.
+- Si el modelo no puede cargarse o la inferencia falla, continúa con el orden heurístico original y registra un aviso en `report.warnings` (o en los warnings de `search`).
+- En MCP se activa con `"semantic": true` en `pack_repository`, `audit_context_tokens` y `search_repository`.
+- `semantic = true` en `repocontext.toml` se ignora: es una opción solo del operador (CLI/MCP/API) para que un repositorio no confiable no dispare descargas ni ejecución del modelo.
+
 ### Búsqueda, listado, diff y lectura por rangos
 
 ```bash
@@ -195,14 +216,14 @@ Todas las tools declaran anotaciones MCP de solo lectura (`readOnlyHint: true`, 
 | `list_roots` | Lista las raíces locales autorizadas (`--allow-root`) en orden y el tope `max_pack_tokens`. |
 | `get_project_tree` | Devuelve árbol y estadísticas ligeras (soporta `changed_since` y `deterministic`), sin contenido. |
 | `list_files` | Lista archivos descubiertos (límite predeterminado 500; soporta `changed_since`). |
-| `search_repository` | Busca texto o regex en modo `content` (con `context_lines` y `offset`), `files_with_matches` o `count`. |
+| `search_repository` | Busca texto o regex en modo `content` (con `context_lines` y `offset`), `files_with_matches` o `count`; soporta `semantic`. |
 | `extract_symbols_outline` | Extrae símbolos con `[Linicio-Lfin]`, campos y variantes de un archivo o múltiples archivos (local o remoto). |
 | `read_filtered_file` | Lee un archivo local o remoto autorizado con límites y redacción. |
 | `read_file_range` | Lee un rango de líneas acotado (máx. 5 000) con paginación (`next_start_line`), local o remoto. |
 | `read_files` | Lee múltiples archivos o rangos de líneas en una sola llamada (máx. 50 items). |
 | `git_diff` | Devuelve estados de archivos Git y parches unificados acotados y redactados. |
-| `audit_context_tokens` | Ranking por consumo estimado de tokens y lenguaje (soporta `mode`, `changed_since`, `deterministic`). |
-| `pack_repository` | Empaqueta repositorio local/remoto (`xml`/`markdown`/`text`/`json`, `full`/`compressed`, presupuesto, `changed_since`, redacción). Reporta `estimated_tokens` y `rendered_tokens` sin duplicar el texto completo en `structuredContent`. |
+| `audit_context_tokens` | Ranking por consumo estimado de tokens y lenguaje (soporta `mode`, `changed_since`, `deterministic`, `semantic`). |
+| `pack_repository` | Empaqueta repositorio local/remoto (`xml`/`markdown`/`text`/`json`, `full`/`compressed`, presupuesto, `changed_since`, redacción, `semantic`). Reporta `estimated_tokens` y `rendered_tokens` sin duplicar el texto completo en `structuredContent`. |
 
 ### Resources
 
@@ -338,6 +359,8 @@ custom_patterns = []
 Perfiles tokenizador documentados: `cl100k_base`, `o200k_base`, `o200k_harmony`, `p50k_base`, `r50k_base`. Para modelos o proveedores sin tokenizador compatible, el motor usa una estimación determinista (no un conteo exacto). Configura `model = "qwen3:14b"`, por ejemplo, para que el reporte identifique el perfil solicitado, aunque el algoritmo seguirá siendo estimado.
 
 `.repocontextignore` acepta reglas con sintaxis tipo `.gitignore` (incluso negaciones `!`, coincidencias en subdirectorios, rutas ancladas `/ruta` y directorios `dir/`), hasta 64 KiB y 512 reglas, con comentarios iniciados por `#`.
+
+`repocontext.toml` no puede activar `semantic` (se ignora de forma deliberada): si necesitas re-ranking semántico, pásalo como `--semantic` en CLI, `"semantic": true` en MCP o mediante los overrides de la API. Tampoco puede elevar los límites de recursos.
 
 ## 8. Diseño y calidad
 
