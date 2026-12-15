@@ -97,7 +97,7 @@ pub fn search_repository(
 
     // Semantic reranking: re-rank files by semantic similarity to query
     let mut files = files;
-    if options.semantic.unwrap_or(false) && !files.is_empty() {
+    if options.semantic && !files.is_empty() {
         let top_k = files.len().min(100); // Limit reranking to top 100 files for performance
         if let Err(e) = rerank_by_semantic_similarity(
             &mut files,

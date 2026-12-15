@@ -186,9 +186,9 @@ struct PackArgs {
     /// Use the cross-session cache index (persisted in user cache dir) for faster repeated scans.
     #[arg(long)]
     use_cross_session_index: bool,
-    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    /// Enable semantic reranking using embeddings (downloads the ~90 MB model on first use).
     #[arg(long)]
-    semantic: Option<bool>,
+    semantic: bool,
     /// Split output across multiple files on file boundaries, up to N content tokens per part (requires --output).
     #[arg(
         long,
@@ -234,9 +234,9 @@ struct TreeArgs {
     /// Download and include Git LFS file content (requires git-lfs installed). Disabled by default.
     #[arg(long)]
     include_lfs: bool,
-    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    /// Enable semantic reranking using embeddings (downloads the ~90 MB model on first use).
     #[arg(long)]
-    semantic: Option<bool>,
+    semantic: bool,
     /// Emit JSON instead of plain text.
     #[arg(long)]
     json: bool,
@@ -282,9 +282,9 @@ struct AuditArgs {
     /// Download and include Git LFS file content (requires git-lfs installed). Disabled by default.
     #[arg(long)]
     include_lfs: bool,
-    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    /// Enable semantic reranking using embeddings (downloads the ~90 MB model on first use).
     #[arg(long)]
-    semantic: Option<bool>,
+    semantic: bool,
 }
 
 #[derive(Debug, Args)]
@@ -341,9 +341,9 @@ struct SearchArgs {
     /// Use the cross-session cache index (persisted in user cache dir) for faster repeated scans.
     #[arg(long)]
     use_cross_session_index: bool,
-    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    /// Enable semantic reranking using embeddings (downloads the ~90 MB model on first use).
     #[arg(long)]
-    semantic: Option<bool>,
+    semantic: bool,
 }
 
 #[derive(Debug, Args)]
@@ -563,7 +563,7 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
         include_lockfiles: args.include_lockfiles.then_some(true),
         focus: args.focus,
         include_lfs: args.include_lfs.then_some(true),
-        semantic: args.semantic,
+        semantic: args.semantic.then_some(true),
     };
     if let Some(max_tokens_per_chunk) = args.split_output {
         let base_path = args
@@ -706,7 +706,7 @@ fn cmd_tree(args: TreeArgs) -> anyhow::Result<()> {
         changed_since: args.changed_since,
         focus: args.focus,
         include_lfs: args.include_lfs.then_some(true),
-        semantic: args.semantic,
+        semantic: args.semantic.then_some(true),
         ..PackOverrides::default()
     };
     let result =
@@ -749,7 +749,7 @@ fn cmd_audit(args: AuditArgs) -> anyhow::Result<()> {
         include_lockfiles: args.include_lockfiles.then_some(true),
         focus: args.focus,
         include_lfs: args.include_lfs.then_some(true),
-        semantic: args.semantic,
+        semantic: args.semantic.then_some(true),
         ..PackOverrides::default()
     };
     let mut result =
@@ -1105,4 +1105,25 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     temp.as_file().sync_all()?;
     temp.persist(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semantic_is_a_boolean_flag_for_all_supported_commands() {
+        let pack = Cli::try_parse_from(["repocontext", "pack", ".", "--semantic"]).unwrap();
+        assert!(matches!(pack.command, Commands::Pack(args) if args.semantic));
+
+        let tree = Cli::try_parse_from(["repocontext", "tree", ".", "--semantic"]).unwrap();
+        assert!(matches!(tree.command, Commands::Tree(args) if args.semantic));
+
+        let audit = Cli::try_parse_from(["repocontext", "audit", ".", "--semantic"]).unwrap();
+        assert!(matches!(audit.command, Commands::Audit(args) if args.semantic));
+
+        let search =
+            Cli::try_parse_from(["repocontext", "search", ".", "query", "--semantic"]).unwrap();
+        assert!(matches!(search.command, Commands::Search(args) if args.semantic));
+    }
 }

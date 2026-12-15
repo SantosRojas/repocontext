@@ -113,7 +113,7 @@ pub struct PackArgs {
     pub max_total_bytes: Option<u64>,
     /// Focus keywords (path words, crate/module names) to boost relevance ranking.
     pub focus: Option<String>,
-    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    /// Enable semantic reranking using embeddings (downloads the ~90 MB model on first use).
     pub semantic: Option<bool>,
 }
 
@@ -133,7 +133,7 @@ pub struct TreeArgs {
     pub changed_since: Option<String>,
     /// Focus keywords (path words, crate/module names) to boost relevance ranking.
     pub focus: Option<String>,
-    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    /// Enable semantic reranking using embeddings (downloads the ~90 MB model on first use).
     pub semantic: Option<bool>,
 }
 
@@ -159,7 +159,7 @@ pub struct AuditArgs {
     pub include_lockfiles: Option<bool>,
     /// Focus keywords (path words, crate/module names) to boost relevance ranking.
     pub focus: Option<String>,
-    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    /// Enable semantic reranking using embeddings (downloads the ~90 MB model on first use).
     pub semantic: Option<bool>,
 }
 
@@ -207,7 +207,7 @@ pub struct SearchArgs {
     pub changed_since: Option<String>,
     /// Include lockfiles that are excluded by default.
     pub include_lockfiles: Option<bool>,
-    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    /// Enable semantic reranking using embeddings (downloads the ~90 MB model on first use).
     pub semantic: Option<bool>,
 }
 
@@ -904,7 +904,7 @@ impl McpServer {
             timeout_ms: args.timeout_ms,
             use_index: false,
             use_cross_session_index: false,
-            semantic: args.semantic,
+            semantic: args.semantic.unwrap_or(false),
         };
         match tokio::task::spawn_blocking(move || {
             search_repository(&source, args.revision, overrides, options)

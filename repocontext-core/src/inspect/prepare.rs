@@ -209,7 +209,7 @@ pub fn prepare_repository(
     });
 
     // Semantic reranking: re-rank candidates by semantic similarity to focus/query
-    if effective.semantic.unwrap_or(false) && !candidates.is_empty() {
+    if effective.semantic && !candidates.is_empty() {
         // Convert LoadedFile to DiscoveredFile for reranking
         let mut discovered_candidates: Vec<DiscoveredFile> =
             candidates.iter().map(|f| f.discovered.clone()).collect();
@@ -490,6 +490,7 @@ pub fn merge_overrides_with_project(
         config.include_lockfiles = project.pack.include_lockfiles;
         config.focus = project.pack.focus.clone();
         config.include_lfs = project.pack.include_lfs;
+        config.semantic = project.pack.semantic;
     }
 
     // Apply explicit operator overrides (can raise or lower limits)
@@ -550,8 +551,12 @@ pub fn merge_overrides_with_project(
     if let Some(focus) = overrides.focus.as_ref() {
         config.focus = Some(focus.clone());
     }
-    config.include_lfs = overrides.include_lfs;
-    config.semantic = overrides.semantic;
+    if let Some(include_lfs) = overrides.include_lfs {
+        config.include_lfs = include_lfs;
+    }
+    if let Some(semantic) = overrides.semantic {
+        config.semantic = semantic;
+    }
     config
 }
 
@@ -627,8 +632,12 @@ pub fn build_effective_config(
     if let Some(focus) = overrides.focus.as_ref() {
         config.focus = Some(focus.clone());
     }
-    config.include_lfs = overrides.include_lfs;
-    config.semantic = overrides.semantic;
+    if let Some(include_lfs) = overrides.include_lfs {
+        config.include_lfs = include_lfs;
+    }
+    if let Some(semantic) = overrides.semantic {
+        config.semantic = semantic;
+    }
     config
 }
 
@@ -994,7 +1003,7 @@ fn read_and_prepare(
         Err(_) => return PrepareOutcome::InvalidUtf8(file.relative.clone()),
     };
     let lfs_pointer = is_lfs_pointer(&text);
-    let content = if lfs_pointer && config.include_lfs.unwrap_or(false) {
+    let content = if lfs_pointer && config.include_lfs {
         // Try to download LFS content
         match download_lfs_content(&canonical, &text) {
             Ok(lfs_content) => lfs_content,
@@ -1072,4 +1081,36 @@ fn validate_limits(config: &PackConfig) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_overrides_keeps_project_flags_until_explicitly_overridden() {
+        let project = crate::ProjectConfig {
+            pack: PackConfig {
+                include_lfs: true,
+                semantic: true,
+                ..PackConfig::default()
+            },
+            ..crate::ProjectConfig::default()
+        };
+
+        let merged = merge_overrides_with_project(&PackOverrides::default(), Some(&project));
+        assert!(merged.include_lfs);
+        assert!(merged.semantic);
+
+        let overridden = merge_overrides_with_project(
+            &PackOverrides {
+                include_lfs: Some(false),
+                semantic: Some(false),
+                ..PackOverrides::default()
+            },
+            Some(&project),
+        );
+        assert!(!overridden.include_lfs);
+        assert!(!overridden.semantic);
+    }
 }
