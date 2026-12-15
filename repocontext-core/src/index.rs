@@ -3,9 +3,9 @@
 //! cache index (`~/.cache/repocontext/indexes/<repo-hash>/index.json`).
 
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
     time::SystemTime,
 };
 
@@ -112,20 +112,29 @@ impl FileIndex {
         fs::write(index_path, data).map_err(|e| crate::error::io_error(index_path, e))
     }
 
-    /// Check if the index is still valid by comparing file metadata.
-    /// Returns true if all indexed files still exist with the same size and mtime,
-    /// and no new files have been added (approximate check via total count).
+    /// Check if the index is still valid by comparing the exact current file set
+    /// and metadata (size and modification time).
     pub fn is_valid(&self, config: &PackConfig) -> Result<bool> {
         let canonical_root = self
             .root
             .canonicalize()
             .map_err(|e| crate::error::io_error(&self.root, e))?;
 
-        // Quick check: if file count differs significantly, invalidate
-        let current_count = count_files_quick(&canonical_root, config)?;
-        let indexed_count = self.files.len();
-        // Allow some variance (e.g., new/removed files), but not drastic changes
-        if indexed_count > 0 && current_count > indexed_count * 2 {
+        // Detect added, removed, or filtered files with the same discovery rules
+        // used when the index was built.
+        let (discovered, _, _) = crate::walker::discover_files(&canonical_root, config)?;
+        if discovered.len() != self.files.len() {
+            return Ok(false);
+        }
+        let indexed_relatives: HashSet<&str> = self
+            .files
+            .iter()
+            .map(|file| file.relative.as_str())
+            .collect();
+        if discovered
+            .iter()
+            .any(|file| !indexed_relatives.contains(file.relative.as_str()))
+        {
             return Ok(false);
         }
 
@@ -204,40 +213,6 @@ impl FileIndex {
         let index_path = cross_session_index_path(&self.root);
         self.save_to_path(&index_path)
     }
-}
-
-/// Quick count of files that would be discovered (without full metadata collection).
-fn count_files_quick(root: &Path, config: &PackConfig) -> Result<usize> {
-    use ignore::WalkBuilder;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let count = Arc::new(AtomicUsize::new(0));
-    let count_clone = count.clone();
-
-    let walker = WalkBuilder::new(root)
-        .hidden(false)
-        .require_git(false)
-        .git_ignore(!config.include_ignored)
-        .git_exclude(!config.include_ignored)
-        .git_global(!config.include_ignored)
-        .ignore(!config.include_ignored)
-        .parents(!config.include_ignored)
-        .follow_links(false)
-        .build_parallel();
-
-    walker.run(|| {
-        let count = count_clone.clone();
-        Box::new(move |result| {
-            if let Ok(entry) = result
-                && entry.file_type().is_some_and(|ft| ft.is_file())
-            {
-                count.fetch_add(1, Ordering::Relaxed);
-            }
-            ignore::WalkState::Continue
-        })
-    });
-
-    Ok(count.load(Ordering::Relaxed))
 }
 
 /// Build a new file index for the given repository root.

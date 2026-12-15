@@ -207,6 +207,10 @@ pub struct SearchArgs {
     pub changed_since: Option<String>,
     /// Include lockfiles that are excluded by default.
     pub include_lockfiles: Option<bool>,
+    /// Use the repository-local on-disk file/search index for faster repeated scans.
+    pub use_index: Option<bool>,
+    /// Use the cross-session cache index for faster repeated scans.
+    pub use_cross_session_index: Option<bool>,
     /// Enable semantic reranking using embeddings (downloads the ~90 MB model on first use).
     pub semantic: Option<bool>,
 }
@@ -902,8 +906,8 @@ impl McpServer {
             offset: args.offset.unwrap_or(0),
             max_scanned_bytes: args.max_scanned_bytes,
             timeout_ms: args.timeout_ms,
-            use_index: false,
-            use_cross_session_index: false,
+            use_index: args.use_index.unwrap_or(false),
+            use_cross_session_index: args.use_cross_session_index.unwrap_or(false),
             semantic: args.semantic.unwrap_or(false),
         };
         match tokio::task::spawn_blocking(move || {
@@ -1172,6 +1176,8 @@ mod tests {
                 exclude_patterns: None,
                 changed_since: None,
                 include_lockfiles: None,
+                use_index: None,
+                use_cross_session_index: None,
                 semantic: None,
             }))
             .await
@@ -1202,6 +1208,8 @@ mod tests {
                 exclude_patterns: None,
                 changed_since: None,
                 include_lockfiles: None,
+                use_index: None,
+                use_cross_session_index: None,
                 semantic: None,
             }))
             .await

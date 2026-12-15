@@ -11,6 +11,7 @@ mod error;
 mod format;
 mod git;
 mod index;
+mod index_search;
 mod inspect;
 mod model;
 mod security;

@@ -217,9 +217,13 @@ pub(crate) fn discover_files(
                     }
                     return WalkState::Continue;
                 }
-                if !kind.is_file()
-                    || path.file_name().and_then(|name| name.to_str()) == Some(".git")
-                {
+                if !kind.is_file() {
+                    return WalkState::Continue;
+                }
+                if matches!(
+                    path.file_name().and_then(|name| name.to_str()),
+                    Some(".git" | ".repocontext.index" | ".repocontext.search-index")
+                ) {
                     return WalkState::Continue;
                 }
                 if is_sensitive_path(path) {

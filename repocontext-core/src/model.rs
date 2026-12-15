@@ -338,9 +338,12 @@ pub struct SearchResult {
     /// Approximate bytes of file content considered before stopping.
     #[serde(default)]
     pub bytes_scanned: u64,
-    /// True when the optional search index supplied the file list.
+    /// True when an on-disk index (file list or inverted search index) was used.
     #[serde(default)]
     pub index_used: bool,
+    /// True when the inverted search index narrowed the candidate file set.
+    #[serde(default)]
+    pub index_prefiltered: bool,
     pub files_scanned: usize,
     pub files_matched: usize,
     pub warnings: Vec<String>,

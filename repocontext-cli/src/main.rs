@@ -339,6 +339,9 @@ struct SearchArgs {
     /// Focus keywords (path words, crate/module names) to boost relevance ranking.
     #[arg(long)]
     focus: Option<String>,
+    /// Use the repository-local on-disk index (file list and inverted search candidates).
+    #[arg(long)]
+    use_index: bool,
     /// Use the cross-session cache index (persisted in user cache dir) for faster repeated scans.
     #[arg(long)]
     use_cross_session_index: bool,
@@ -925,7 +928,7 @@ fn cmd_search(args: SearchArgs) -> anyhow::Result<()> {
             offset: args.offset,
             max_scanned_bytes: args.max_scanned_bytes,
             timeout_ms: args.timeout_ms,
-            use_index: false,
+            use_index: args.use_index,
             use_cross_session_index: args.use_cross_session_index,
             semantic: args.semantic,
         },

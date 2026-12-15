@@ -9,6 +9,7 @@ use crate::{
     embeddings::rerank_by_semantic_similarity,
     git::{RepoSource, resolve_source},
     index::{get_files_with_cross_session_index, get_files_with_index},
+    index_search::{SearchIndex, get_or_build_search_index, redaction_fingerprint},
     security::{SecretScanner, ensure_within_root_canonical, is_sensitive_path},
     walker::DiscoveredFile,
 };
@@ -68,7 +69,7 @@ pub fn search_repository(
 
     // Use index if requested (priority: cross-session > repo-local > walk)
     let mut warnings = Vec::new();
-    let (files, index_used) = if options.use_cross_session_index {
+    let (files, mut index_used) = if options.use_cross_session_index {
         let (files, used) = get_files_with_cross_session_index(&resolved.path, &effective, true)?;
         // Apply lockfile filter
         let files: Vec<DiscoveredFile> = files
@@ -95,8 +96,38 @@ pub fn search_repository(
         (files, false)
     };
 
-    // Semantic reranking: re-rank files by semantic similarity to query
     let mut files = files;
+    // Inverted search index candidate prefilter for eligible literal queries.
+    // It only narrows candidate paths; files are still redacted and matched
+    // exactly below, preserving scan budgets, timeouts, and redaction semantics.
+    let mut index_prefiltered = false;
+    if !options.is_regex
+        && SearchIndex::can_prefilter(&options.query)
+        && (options.use_index || options.use_cross_session_index)
+    {
+        let fingerprint = redaction_fingerprint(&custom_patterns);
+        match get_or_build_search_index(
+            &resolved.path,
+            &files,
+            effective.max_file_bytes,
+            &scanner,
+            &fingerprint,
+            options.use_cross_session_index,
+        ) {
+            Ok(index) => {
+                if let Some(candidates) = index.prefilter_candidates(&options.query) {
+                    files.retain(|file| candidates.contains(&file.relative));
+                    index_prefiltered = true;
+                    index_used = true;
+                }
+            }
+            Err(error) => warnings.push(format!(
+                "índice de búsqueda invertido no disponible: {error}"
+            )),
+        }
+    }
+
+    // Semantic reranking: re-rank files by semantic similarity to query
     if options.semantic && !files.is_empty() {
         let max_embed = files.len().min(100); // Bound embedding work to the first 100 files
         if let Err(e) = rerank_by_semantic_similarity(
@@ -289,6 +320,7 @@ pub fn search_repository(
         scan_limited,
         bytes_scanned: scanned_bytes,
         index_used,
+        index_prefiltered,
         files_scanned,
         files_matched,
         warnings,

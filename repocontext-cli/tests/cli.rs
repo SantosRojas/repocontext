@@ -139,6 +139,34 @@ fn cli_search_list_and_read_range_return_structured_output() {
     assert_eq!(search_json["matches"][0]["line"], 1);
     assert_eq!(search_json["case_sensitive"], false);
 
+    // Local persistent search index prefilter works through the CLI.
+    let indexed_out = bin()
+        .arg("search")
+        .arg(repo.path())
+        .args(["START", "--use-index"])
+        .output()
+        .unwrap();
+    assert!(indexed_out.status.success(), "{:?}", indexed_out);
+    let indexed_json: serde_json::Value = serde_json::from_slice(&indexed_out.stdout).unwrap();
+    assert_eq!(indexed_json["matches"][0]["path"], "src/lib.rs");
+    assert_eq!(indexed_json["index_prefiltered"], true);
+    assert!(repo.path().join(".repocontext.search-index").exists());
+
+    // Cross-session cache index path also prefiltered with an isolated cache dir.
+    let cache = tempfile::tempdir().unwrap();
+    let cross_out = bin()
+        .arg("search")
+        .arg(repo.path())
+        .args(["START", "--use-cross-session-index"])
+        .env("LOCALAPPDATA", cache.path())
+        .env("XDG_CACHE_HOME", cache.path())
+        .output()
+        .unwrap();
+    assert!(cross_out.status.success(), "{:?}", cross_out);
+    let cross_json: serde_json::Value = serde_json::from_slice(&cross_out.stdout).unwrap();
+    assert_eq!(cross_json["matches"][0]["path"], "src/lib.rs");
+    assert_eq!(cross_json["index_prefiltered"], true);
+
     let list_out = bin()
         .arg("list")
         .arg(repo.path())

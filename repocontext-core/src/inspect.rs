@@ -886,6 +886,119 @@ mod tests {
     }
 
     #[test]
+    fn search_inverted_index_prefilters_redacts_and_invalidates() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join("app.rs"),
+            "fn init() {}\nlet api_key = \"top-secret-probe-999\";\nfn run() {}\n",
+        )
+        .unwrap();
+        fs::write(temp.path().join("other.rs"), "fn helper() {}\n").unwrap();
+        let source = temp.path().to_str().unwrap();
+
+        // First indexed query builds the persistent index from redacted content
+        // and must not reveal the secret either in results or on disk.
+        let probe = search_repository(
+            source,
+            None,
+            PackOverrides::default(),
+            SearchOptions {
+                query: "top-secret-probe-999".into(),
+                use_index: true,
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(probe.index_prefiltered);
+        assert!(probe.index_used);
+        assert!(probe.matches.is_empty());
+        assert_eq!(probe.files_scanned, 0);
+        let index_path = temp.path().join(".repocontext.search-index");
+        assert!(index_path.exists());
+        let persisted = fs::read_to_string(&index_path).unwrap();
+        assert!(!persisted.contains("top-secret-probe-999"));
+        assert!(!persisted.contains("fn helper"));
+
+        let walked = search_repository(
+            source,
+            None,
+            PackOverrides::default(),
+            SearchOptions {
+                query: "fn run".into(),
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap();
+        let indexed = search_repository(
+            source,
+            None,
+            PackOverrides::default(),
+            SearchOptions {
+                query: "fn run".into(),
+                use_index: true,
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(indexed.index_prefiltered);
+        assert_eq!(indexed.matches.len(), walked.matches.len());
+        assert_eq!(indexed.matches[0].path, "app.rs");
+        assert_eq!(indexed.files_scanned, 1);
+        // Internal index files are never treated as repository content.
+        assert_eq!(walked.files_scanned, 2);
+
+        // Regex and short queries fall back to the exact scan.
+        let regex = search_repository(
+            source,
+            None,
+            PackOverrides::default(),
+            SearchOptions {
+                query: r"fn (run|helper)".into(),
+                is_regex: true,
+                use_index: true,
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(!regex.index_prefiltered);
+        assert_eq!(regex.matches.len(), 2);
+
+        let short = search_repository(
+            source,
+            None,
+            PackOverrides::default(),
+            SearchOptions {
+                query: "fn".into(),
+                use_index: true,
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(!short.index_prefiltered);
+        assert_eq!(short.matches.len(), 3);
+
+        // Modified content invalidates the index and new matches are found.
+        fs::write(
+            temp.path().join("other.rs"),
+            "fn helper() {}\nfn run() {}\n",
+        )
+        .unwrap();
+        let refreshed = search_repository(
+            source,
+            None,
+            PackOverrides::default(),
+            SearchOptions {
+                query: "fn run".into(),
+                use_index: true,
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(refreshed.index_prefiltered);
+        assert_eq!(refreshed.files_matched, 2);
+    }
+
+    #[test]
     fn lockfiles_are_excluded_by_default_and_can_be_opted_in() {
         let temp = tempfile::tempdir().unwrap();
         fs::write(
