@@ -22,12 +22,18 @@ use repocontext_core::{
 };
 use tracing_subscriber::EnvFilter;
 
+mod guide;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "repocontext",
     version,
     about = "Repository context engine for LLMs and coding agents",
-    long_about = None
+    long_about = "Build safe, budgeted context from a local or remote Git repository.\n\n\
+repocontext filters, redacts, ranks and packages repository content so that an LLM or a\n\
+coding agent can work with it inside a limited context window.",
+    after_help = guide::QUICK_START,
+    after_long_help = guide::QUICK_START
 )]
 struct Cli {
     #[command(subcommand)]
@@ -37,14 +43,18 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Pack a local directory or remote Git repository.
+    #[command(after_help = guide::PACK_EXAMPLES)]
     Pack(PackArgs),
     /// Print a filtered repository tree and lightweight statistics.
+    #[command(after_help = guide::TREE_EXAMPLES)]
     Tree(TreeArgs),
     /// Audit token usage by file and language.
+    #[command(after_help = guide::AUDIT_EXAMPLES)]
     Audit(AuditArgs),
-    /// Extract symbols from one local file.
+    /// Extract symbols from one local file or directory.
+    #[command(after_help = guide::OUTLINE_EXAMPLES)]
     Outline {
-        /// File to inspect.
+        /// File or directory to inspect.
         path: PathBuf,
         /// Optional repository root (used to load repocontext.toml secret patterns and enforce containment).
         #[arg(long)]
@@ -54,10 +64,11 @@ enum Commands {
         max_bytes: u64,
     },
     /// Read a local file safely and redact secrets.
+    #[command(after_help = guide::READ_EXAMPLES)]
     Read {
-        /// Allowed repository root directory.
+        /// Repository root that bounds the file access.
         root: PathBuf,
-        /// File path inside root.
+        /// File to read (relative to the root, or absolute inside it).
         path: PathBuf,
         /// Maximum file size in bytes (default 1 MiB; hard cap 10 MiB).
         #[arg(long, default_value_t = 1_048_576)]
@@ -67,14 +78,17 @@ enum Commands {
         no_redact: bool,
     },
     /// Search repository text and print redacted matching lines.
+    #[command(after_help = guide::SEARCH_EXAMPLES)]
     Search(SearchArgs),
     /// List discovered repository files without their content.
+    #[command(after_help = guide::LIST_EXAMPLES)]
     List(ListArgs),
     /// Read a bounded line range from a local file.
+    #[command(after_help = guide::READ_RANGE_EXAMPLES)]
     ReadRange {
-        /// Allowed repository root directory.
+        /// Repository root that bounds the file access.
         root: PathBuf,
-        /// File path inside root.
+        /// File to read (relative to the root, or absolute inside it).
         path: PathBuf,
         /// First line to return (1-based).
         #[arg(long, default_value_t = 1)]
@@ -87,15 +101,26 @@ enum Commands {
         max_bytes: u64,
     },
     /// Show changed files and a redacted unified Git diff.
+    #[command(after_help = guide::DIFF_EXAMPLES)]
     Diff(DiffArgs),
     /// Create a starter repocontext.toml without overwriting existing files.
+    #[command(after_help = guide::INIT_EXAMPLES)]
     Init {
         #[arg(default_value = ".")]
         path: PathBuf,
     },
-    /// Inspect or clean cached bare Git mirrors.
+    /// Print practical, copy-paste recipes for the most common tasks.
+    #[command(after_help = guide::GUIDE_EXAMPLES)]
+    Guide {
+        /// Emit JSON instead of plain text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect or clean cached Git mirrors, embedding vectors and model assets.
+    #[command(after_help = guide::CACHE_EXAMPLES)]
     Cache(CacheArgs),
     /// Start the MCP server (stdio by default).
+    #[command(after_help = guide::MCP_EXAMPLES)]
     Mcp(McpArgs),
 }
 
@@ -121,6 +146,9 @@ struct PackArgs {
     /// Output format (overrides repocontext.toml when passed).
     #[arg(long, value_enum)]
     format: Option<FormatArg>,
+    /// Emit JSON output (same as --format json).
+    #[arg(long, conflicts_with = "format")]
+    json: bool,
     /// Pack full source or an AST-based symbol skeleton (overrides repocontext.toml when passed).
     #[arg(long, value_enum)]
     mode: Option<ModeArg>,
@@ -250,6 +278,9 @@ struct AuditArgs {
     /// Output format: json (default) or table.
     #[arg(long, value_enum, default_value_t = AuditFormatArg::Json)]
     format: AuditFormatArg,
+    /// Emit JSON output (same as --format json).
+    #[arg(long, conflicts_with = "format")]
+    json: bool,
     /// Audit full source or AST-compressed skeletons.
     #[arg(long, value_enum)]
     mode: Option<ModeArg>,
@@ -405,7 +436,11 @@ struct CacheArgs {
 #[derive(Debug, Subcommand)]
 enum CacheAction {
     /// Show Git mirror and embedding cache locations, counts, disk usage, and quotas.
-    Info,
+    Info {
+        /// Emit JSON instead of plain text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Evict least-recently-used mirrors/embeddings until caches fit their quotas.
     Gc,
     /// Remove all cached Git mirrors, embeddings, and model assets.
@@ -425,11 +460,11 @@ struct McpArgs {
 fn parse_mcp_max_tokens(raw: &str) -> Result<usize, String> {
     let value: usize = raw
         .parse()
-        .map_err(|_| format!("valor numérico inválido para --max-tokens: {raw}"))?;
+        .map_err(|_| format!("invalid numeric value for --max-tokens: {raw}"))?;
     if (1..=500_000).contains(&value) {
         Ok(value)
     } else {
-        Err("--max-tokens debe estar entre 1 y 500000".to_owned())
+        Err("--max-tokens must be between 1 and 500000".to_owned())
     }
 }
 
@@ -528,6 +563,7 @@ fn main() -> anyhow::Result<()> {
         } => cmd_read_range(&root, &path, start_line, end_line, max_bytes),
         Commands::Diff(args) => cmd_diff(args),
         Commands::Init { path } => cmd_init(&path),
+        Commands::Guide { json } => cmd_guide(json),
         Commands::Cache(args) => cmd_cache(args),
         Commands::Mcp(args) => cmd_mcp(args),
     }
@@ -548,7 +584,10 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
     let _stdout_requested = args.stdout;
     let overrides = PackOverrides {
         mode: args.mode.map(Into::into),
-        format: args.format.map(Into::into),
+        format: args
+            .format
+            .map(Into::into)
+            .or_else(|| args.json.then_some(OutputFormat::Json)),
         max_tokens: args.max_tokens,
         max_rendered_tokens: args.max_rendered_tokens,
         fail_over_budget: args.fail_over_budget.then_some(true),
@@ -573,7 +612,7 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
         let base_path = args
             .output
             .as_ref()
-            .context("--split-output requiere --output")?;
+            .context("--split-output requires --output")?;
         let split_by = args
             .split_by
             .map(Into::into)
@@ -585,13 +624,13 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
             max_tokens_per_chunk,
             split_by,
         )
-        .context("no se pudo empaquetar el repositorio en partes")?;
+        .context("failed to pack the repository into parts")?;
         for chunk in &split.chunks {
             let chunk_path = split_output_path(base_path, chunk.index, chunk.total);
             write_atomic(&chunk_path, chunk.content.as_bytes())?;
             if !args.quiet {
                 eprintln!(
-                    "Parte {}/{}: {} ({} archivos, {} tokens contenido, {} renderizados)",
+                    "Part {}/{}: {} ({} files, {} content tokens, {} rendered tokens)",
                     chunk.index,
                     chunk.total,
                     chunk_path.display(),
@@ -609,26 +648,26 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
 
     let result =
         pack_repository_with_overrides(&args.source.source, args.source.revision, overrides)
-            .context("no se pudo empaquetar el repositorio")?;
+            .context("failed to pack the repository")?;
     if let Some(path) = args.output.as_ref() {
         write_atomic(path, result.content.as_bytes())?;
         if !args.quiet {
-            eprintln!("Contexto escrito en {}", path.display());
+            eprintln!("Context written to {}", path.display());
         }
     } else if args.clipboard {
         #[cfg(feature = "clipboard")]
         {
             let mut clipboard =
-                arboard::Clipboard::new().context("no se pudo abrir el portapapeles")?;
+                arboard::Clipboard::new().context("failed to open the clipboard")?;
             clipboard
                 .set_text(result.content.clone())
-                .context("no se pudo copiar al portapapeles")?;
+                .context("failed to copy to the clipboard")?;
             if !args.quiet {
-                eprintln!("Contexto copiado al portapapeles");
+                eprintln!("Context copied to the clipboard");
             }
         }
         #[cfg(not(feature = "clipboard"))]
-        anyhow::bail!("compila con --features clipboard para habilitar --clipboard");
+        anyhow::bail!("build with --features clipboard to enable --clipboard");
     } else {
         write_stdout(result.content.as_bytes())?;
     }
@@ -647,7 +686,7 @@ fn print_pack_summary(report: &PackReport, top_files: usize) {
     };
     if report.rendered_tokens > 0 {
         eprintln!(
-            "\nResumen: {} archivos incluidos, {} omitidos, {} redactados, {} tokens de contenido / {} renderizados ({}), {} bytes",
+            "\nSummary: {} files included, {} omitted, {} redacted, {} content tokens / {} rendered tokens ({}), {} bytes",
             report.included_files,
             report.omitted_files,
             report.redacted_files,
@@ -658,7 +697,7 @@ fn print_pack_summary(report: &PackReport, top_files: usize) {
         );
     } else {
         eprintln!(
-            "\nResumen: {} archivos incluidos, {} omitidos, {} redactados, {} tokens ({}), {} bytes",
+            "\nSummary: {} files included, {} omitted, {} redacted, {} tokens ({}), {} bytes",
             report.included_files,
             report.omitted_files,
             report.redacted_files,
@@ -670,7 +709,7 @@ fn print_pack_summary(report: &PackReport, top_files: usize) {
     if top_files > 0 && !report.files.is_empty() {
         let mut files = report.files.clone();
         files.sort_by_key(|f| std::cmp::Reverse(f.tokens));
-        eprintln!("Top {} archivos por tokens:", top_files.min(files.len()));
+        eprintln!("Top {} files by tokens:", top_files.min(files.len()));
         for file in files.iter().take(top_files) {
             eprintln!(
                 "  {:>8} tokens  {:>10} bytes  {}",
@@ -679,7 +718,7 @@ fn print_pack_summary(report: &PackReport, top_files: usize) {
         }
     }
     for warning in report.warnings.iter().take(20) {
-        eprintln!("Advertencia: {warning}");
+        eprintln!("Warning: {warning}");
     }
 }
 
@@ -721,7 +760,7 @@ fn cmd_tree(args: TreeArgs) -> anyhow::Result<()> {
         return Ok(());
     }
     let output = format!(
-        "{}\n{}\n{} archivos | {} bytes\n\n{}\n",
+        "{}\n{}\n{} files | {} bytes\n\n{}\n",
         result.repository.name,
         result.repository.source,
         result.file_count,
@@ -758,7 +797,12 @@ fn cmd_audit(args: AuditArgs) -> anyhow::Result<()> {
     };
     let mut result =
         audit_repository_with_overrides(&args.source.source, args.source.revision, overrides)?;
-    match args.format {
+    let format = if args.json {
+        AuditFormatArg::Json
+    } else {
+        args.format
+    };
+    match format {
         AuditFormatArg::Json => {
             let payload = format!("{}\n", serde_json::to_string_pretty(&result)?);
             write_stdout(payload.as_bytes())?;
@@ -892,7 +936,7 @@ fn cmd_read_range(
     max_bytes: u64,
 ) -> anyhow::Result<()> {
     let slice = read_file_range(root, path, start_line, end_line, max_bytes)
-        .context("no se pudo leer el rango solicitado")?;
+        .context("failed to read the requested range")?;
     let payload = format!("{}\n", serde_json::to_string_pretty(&slice)?);
     write_stdout(payload.as_bytes())?;
     Ok(())
@@ -933,19 +977,19 @@ fn cmd_search(args: SearchArgs) -> anyhow::Result<()> {
             semantic: args.semantic,
         },
     )
-    .context("no se pudo buscar en el repositorio")?;
+    .context("failed to search the repository")?;
     let payload = format!("{}\n", serde_json::to_string_pretty(&result)?);
     write_stdout(payload.as_bytes())?;
     eprintln!(
-        "{} coincidencias totales en {} archivos ({} escaneados, {} bytes){}",
+        "{} total matches in {} files ({} scanned, {} bytes){}",
         result.total_matches,
         result.files_matched,
         result.files_scanned,
         result.bytes_scanned,
         if result.scan_limited {
-            " — escaneo limitado por presupuesto"
+            " — scan limited by budget"
         } else if result.truncated {
-            " — truncado"
+            " — truncated"
         } else {
             ""
         }
@@ -967,7 +1011,7 @@ fn cmd_list(args: ListArgs) -> anyhow::Result<()> {
         overrides,
         args.limit,
     )
-    .context("no se pudo listar el repositorio")?;
+    .context("failed to list the repository")?;
     if args.json {
         let payload = format!("{}\n", serde_json::to_string_pretty(&result)?);
         write_stdout(payload.as_bytes())?;
@@ -980,12 +1024,12 @@ fn cmd_list(args: ListArgs) -> anyhow::Result<()> {
         write_stdout(out.as_bytes())?;
     }
     eprintln!(
-        "{} archivos listados de {} ({} bytes){}",
+        "{} files listed out of {} ({} bytes){}",
         result.files.len(),
         result.total_files,
         result.total_bytes,
         if result.truncated {
-            " — truncado"
+            " — truncated"
         } else {
             ""
         }
@@ -1001,7 +1045,7 @@ fn cmd_diff(args: DiffArgs) -> anyhow::Result<()> {
         args.max_bytes,
         args.deterministic,
     )
-    .context("no se pudo calcular el diff Git")?;
+    .context("failed to compute the Git diff")?;
     if args.json {
         let payload = format!("{}\n", serde_json::to_string_pretty(&result)?);
         write_stdout(payload.as_bytes())?;
@@ -1023,7 +1067,7 @@ fn cmd_diff(args: DiffArgs) -> anyhow::Result<()> {
     }
     write_stdout(out.as_bytes())?;
     if result.truncated {
-        eprintln!("Advertencia: diff truncado al límite de bytes");
+        eprintln!("Warning: diff truncated at the byte limit");
     }
     Ok(())
 }
@@ -1031,18 +1075,38 @@ fn cmd_diff(args: DiffArgs) -> anyhow::Result<()> {
 fn cmd_init(path: &Path) -> anyhow::Result<()> {
     let root = path
         .canonicalize()
-        .with_context(|| format!("directorio no encontrado: {}", path.display()))?;
+        .with_context(|| format!("directory not found: {}", path.display()))?;
     write_default_config(&root)?;
-    let msg = format!("Creado {}\n", root.join("repocontext.toml").display());
+    let msg = format!("Created {}\n", root.join("repocontext.toml").display());
     write_stdout(msg.as_bytes())?;
     Ok(())
 }
 
 fn cmd_cache(args: CacheArgs) -> anyhow::Result<()> {
     match args.action {
-        CacheAction::Info => {
+        CacheAction::Info { json } => {
             let stats = git_cache_stats()?;
             let embeddings = embedding_cache_stats()?;
+            if json {
+                let payload = serde_json::json!({
+                    "git": {
+                        "directory": stats.directory,
+                        "mirror_count": stats.mirror_count,
+                        "total_bytes": stats.total_bytes,
+                        "quota_bytes": stats.quota_bytes,
+                    },
+                    "embeddings": {
+                        "directory": embeddings.directory,
+                        "repo_count": embeddings.repo_count,
+                        "total_bytes": embeddings.total_bytes,
+                        "quota_bytes": embeddings.quota_bytes,
+                        "model_assets_bytes": embeddings.model_assets_bytes,
+                    },
+                });
+                let out = format!("{}\n", serde_json::to_string_pretty(&payload)?);
+                write_stdout(out.as_bytes())?;
+                return Ok(());
+            }
             let format_quota = |quota_bytes: u64| {
                 if quota_bytes == 0 {
                     "unlimited".to_owned()
@@ -1073,7 +1137,7 @@ fn cmd_cache(args: CacheArgs) -> anyhow::Result<()> {
             let freed_embeddings = enforce_embedding_cache_quota()?;
             let embedding_stats = embedding_cache_stats()?;
             let msg = format!(
-                "Caché ajustada a la cuota: {:.2} MiB liberados ({} mirrors, {:.2} MiB en uso)\nEmbeddings ajustados a la cuota: {:.2} MiB liberados ({} caches, {:.2} MiB en uso)\n",
+                "Cache trimmed to quota: {:.2} MiB freed ({} mirrors, {:.2} MiB in use)\nEmbeddings trimmed to quota: {:.2} MiB freed ({} caches, {:.2} MiB in use)\n",
                 freed as f64 / (1024.0 * 1024.0),
                 stats.mirror_count,
                 stats.total_bytes as f64 / (1024.0 * 1024.0),
@@ -1090,7 +1154,7 @@ fn cmd_cache(args: CacheArgs) -> anyhow::Result<()> {
                 .total_bytes
                 .saturating_add(removed_embeddings.model_assets_bytes);
             let msg = format!(
-                "Caché eliminada: {} ({} mirrors, {:.2} MiB liberados)\nEmbeddings eliminados: {} caches, {:.2} MiB liberados\n",
+                "Cache removed: {} ({} mirrors, {:.2} MiB freed)\nEmbeddings removed: {} caches, {:.2} MiB freed\n",
                 removed.directory.display(),
                 removed.mirror_count,
                 removed.total_bytes as f64 / (1024.0 * 1024.0),
@@ -1103,18 +1167,28 @@ fn cmd_cache(args: CacheArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Prints the practical recipes that back `repocontext --help` and the guide command.
+fn cmd_guide(json: bool) -> anyhow::Result<()> {
+    if json {
+        let payload = format!("{}\n", serde_json::to_string_pretty(&guide::render_json())?);
+        write_stdout(payload.as_bytes())?;
+        return Ok(());
+    }
+    write_stdout(guide::render_text().as_bytes())
+}
+
 fn cmd_mcp(args: McpArgs) -> anyhow::Result<()> {
     // Only spin up a Tokio runtime when running the MCP server so CLI subcommands
     // stay lightweight with minimal startup latency and thread overhead.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .context("no se pudo inicializar el runtime Tokio para MCP")?;
+        .context("failed to initialize the Tokio runtime for MCP")?;
     runtime.block_on(async move {
         let server =
             repocontext_mcp::McpServer::with_max_pack_tokens(args.allow_roots, args.max_tokens)
-                .context("no se pudieron validar las raíces o el presupuesto MCP")?;
-        eprintln!("repocontext MCP activo por stdio; los diagnósticos se envían a stderr");
+                .context("failed to validate the MCP roots or token budget")?;
+        eprintln!("repocontext MCP running on stdio; diagnostics are sent to stderr");
         server.serve_stdio().await
     })
 }
@@ -1124,7 +1198,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).with_context(|| format!("no se pudo crear {}", parent.display()))?;
+    fs::create_dir_all(parent).with_context(|| format!("failed to create {}", parent.display()))?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;

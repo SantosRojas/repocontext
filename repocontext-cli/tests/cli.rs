@@ -389,9 +389,94 @@ fn cache_info_reports_quota_and_gc_is_safe_on_empty_cache() {
         .unwrap();
     assert!(gc.status.success(), "{gc:?}");
     let text = String::from_utf8_lossy(&gc.stdout);
-    assert!(text.contains("cuota"), "{text}");
-    assert!(text.contains("0.00 MiB liberados"), "{text}");
-    assert!(text.contains("Embeddings ajustados"), "{text}");
+    assert!(text.contains("quota"), "{text}");
+    assert!(text.contains("0.00 MiB freed"), "{text}");
+    assert!(text.contains("Embeddings trimmed"), "{text}");
+}
+
+#[test]
+fn cli_help_and_guide_explain_practical_usage() {
+    // The root help carries a quick start and points to the guide.
+    let help_out = bin().arg("--help").output().unwrap();
+    assert!(help_out.status.success(), "{help_out:?}");
+    let help = String::from_utf8_lossy(&help_out.stdout);
+    assert!(help.contains("QUICK START"), "{help}");
+    assert!(help.contains("repocontext guide"), "{help}");
+    assert!(help.contains("MACHINE OUTPUT"), "{help}");
+
+    // The guide command prints copy-paste recipes.
+    let guide_out = bin().arg("guide").output().unwrap();
+    assert!(guide_out.status.success(), "{guide_out:?}");
+    let guide = String::from_utf8_lossy(&guide_out.stdout);
+    assert!(guide.contains("repocontext pack . --format md"), "{guide}");
+    assert!(guide.contains("repocontext mcp --allow-root ."), "{guide}");
+    assert!(guide.contains("Machine-readable output"), "{guide}");
+
+    // The same guide is available as JSON for agents.
+    let guide_json_out = bin().args(["guide", "--json"]).output().unwrap();
+    assert!(guide_json_out.status.success(), "{guide_json_out:?}");
+    let guide_json: serde_json::Value = serde_json::from_slice(&guide_json_out.stdout).unwrap();
+    let recipes = guide_json["recipes"].as_array().unwrap();
+    assert!(recipes.len() >= 8, "{guide_json}");
+    assert!(recipes.iter().any(|r| r["id"] == "llm-context"));
+    assert!(recipes.iter().any(|r| r["id"] == "agent-mcp"));
+    assert!(guide_json["json_outputs"].as_array().unwrap().len() >= 8);
+}
+
+#[test]
+fn cli_json_flags_are_unified_across_commands() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "fn main() {}\n").unwrap();
+
+    // pack --json
+    let pack_out = bin()
+        .arg("pack")
+        .arg(repo.path())
+        .args(["--json", "--quiet"])
+        .output()
+        .unwrap();
+    assert!(pack_out.status.success(), "{pack_out:?}");
+    let pack_json: serde_json::Value = serde_json::from_slice(&pack_out.stdout).unwrap();
+    assert_eq!(pack_json["report"]["included_files"], 1);
+    assert!(
+        pack_json["files"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("fn main")
+    );
+
+    // audit --json
+    let audit_out = bin()
+        .arg("audit")
+        .arg(repo.path())
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(audit_out.status.success(), "{audit_out:?}");
+    let audit_json: serde_json::Value = serde_json::from_slice(&audit_out.stdout).unwrap();
+    assert_eq!(audit_json["totals"]["included_files"], 1);
+
+    // cache info --json
+    let cache = tempfile::tempdir().unwrap();
+    let cache_out = bin()
+        .args(["cache", "info", "--json"])
+        .env("LOCALAPPDATA", cache.path())
+        .env("XDG_CACHE_HOME", cache.path())
+        .output()
+        .unwrap();
+    assert!(cache_out.status.success(), "{cache_out:?}");
+    let cache_json: serde_json::Value = serde_json::from_slice(&cache_out.stdout).unwrap();
+    assert!(cache_json["git"]["quota_bytes"].as_u64().is_some());
+    assert!(cache_json["embeddings"]["quota_bytes"].as_u64().is_some());
+
+    // --json and an explicit --format are mutually exclusive.
+    let conflict = bin()
+        .arg("pack")
+        .arg(repo.path())
+        .args(["--json", "--format", "md"])
+        .output()
+        .unwrap();
+    assert!(!conflict.status.success());
 }
 
 #[test]
