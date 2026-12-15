@@ -186,6 +186,9 @@ struct PackArgs {
     /// Use the cross-session cache index (persisted in user cache dir) for faster repeated scans.
     #[arg(long)]
     use_cross_session_index: bool,
+    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    #[arg(long)]
+    semantic: Option<bool>,
     /// Split output across multiple files on file boundaries, up to N content tokens per part (requires --output).
     #[arg(
         long,
@@ -231,6 +234,9 @@ struct TreeArgs {
     /// Download and include Git LFS file content (requires git-lfs installed). Disabled by default.
     #[arg(long)]
     include_lfs: bool,
+    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    #[arg(long)]
+    semantic: Option<bool>,
     /// Emit JSON instead of plain text.
     #[arg(long)]
     json: bool,
@@ -276,6 +282,9 @@ struct AuditArgs {
     /// Download and include Git LFS file content (requires git-lfs installed). Disabled by default.
     #[arg(long)]
     include_lfs: bool,
+    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    #[arg(long)]
+    semantic: Option<bool>,
 }
 
 #[derive(Debug, Args)]
@@ -332,6 +341,9 @@ struct SearchArgs {
     /// Use the cross-session cache index (persisted in user cache dir) for faster repeated scans.
     #[arg(long)]
     use_cross_session_index: bool,
+    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    #[arg(long)]
+    semantic: Option<bool>,
 }
 
 #[derive(Debug, Args)]
@@ -551,6 +563,7 @@ fn cmd_pack(args: PackArgs) -> anyhow::Result<()> {
         include_lockfiles: args.include_lockfiles.then_some(true),
         focus: args.focus,
         include_lfs: args.include_lfs.then_some(true),
+        semantic: args.semantic,
     };
     if let Some(max_tokens_per_chunk) = args.split_output {
         let base_path = args
@@ -693,6 +706,7 @@ fn cmd_tree(args: TreeArgs) -> anyhow::Result<()> {
         changed_since: args.changed_since,
         focus: args.focus,
         include_lfs: args.include_lfs.then_some(true),
+        semantic: args.semantic,
         ..PackOverrides::default()
     };
     let result =
@@ -735,6 +749,7 @@ fn cmd_audit(args: AuditArgs) -> anyhow::Result<()> {
         include_lockfiles: args.include_lockfiles.then_some(true),
         focus: args.focus,
         include_lfs: args.include_lfs.then_some(true),
+        semantic: args.semantic,
         ..PackOverrides::default()
     };
     let mut result =
@@ -911,6 +926,7 @@ fn cmd_search(args: SearchArgs) -> anyhow::Result<()> {
             timeout_ms: args.timeout_ms,
             use_index: false,
             use_cross_session_index: args.use_cross_session_index,
+            semantic: args.semantic,
         },
     )
     .context("no se pudo buscar en el repositorio")?;

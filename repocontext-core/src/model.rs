@@ -50,7 +50,9 @@ pub struct PackConfig {
     /// Optional metadata focus (path words, crate/module names) used to rank files.
     pub focus: Option<String>,
     /// Download and include Git LFS file content (requires `git-lfs` installed). Disabled by default.
-    pub include_lfs: bool,
+    pub include_lfs: Option<bool>,
+    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    pub semantic: Option<bool>,
 }
 
 impl Default for PackConfig {
@@ -75,7 +77,8 @@ impl Default for PackConfig {
             find_renames: false,
             include_lockfiles: false,
             focus: None,
-            include_lfs: false,
+            include_lfs: None,
+            semantic: None,
         }
     }
 }
@@ -111,6 +114,8 @@ pub struct PackOverrides {
     pub focus: Option<String>,
     /// Download and include Git LFS file content (requires `git-lfs` installed).
     pub include_lfs: Option<bool>,
+    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    pub semantic: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,6 +265,9 @@ pub struct SearchOptions {
     /// Use the cross-session cache index (persisted in user cache dir) for faster repeated scans.
     #[serde(default)]
     pub use_cross_session_index: bool,
+    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    #[serde(default)]
+    pub semantic: Option<bool>,
 }
 
 fn default_search_max_results() -> usize {
@@ -280,6 +288,7 @@ impl Default for SearchOptions {
             timeout_ms: None,
             use_index: false,
             use_cross_session_index: false,
+            semantic: None,
         }
     }
 }

@@ -10,6 +10,7 @@ use pathdiff::diff_paths;
 use crate::{
     Error, FileAudit, PackConfig, PackMode, PackOverrides, PackReport, RepositoryMetadata, Result,
     compress::compress_source,
+    embeddings::rerank_by_semantic_similarity,
     git::{RepoSource, changed_files_since_with_options, resolve_source, validate_diff_base},
     security::{SecretScanner, ensure_within_root, is_sensitive_path},
     tokens::TokenCounter,
@@ -206,6 +207,45 @@ pub fn prepare_repository(
         let score_b = relevance_score(b, effective.focus.as_deref());
         score_b.cmp(&score_a)
     });
+
+    // Semantic reranking: re-rank candidates by semantic similarity to focus/query
+    if effective.semantic.unwrap_or(false) && !candidates.is_empty() {
+        // Convert LoadedFile to DiscoveredFile for reranking
+        let mut discovered_candidates: Vec<DiscoveredFile> =
+            candidates.iter().map(|f| f.discovered.clone()).collect();
+
+        // Use focus as query for reranking, or fall back to a generic query
+        let query = effective.focus.as_deref().unwrap_or("important code");
+        let top_k = candidates.len().min(100); // Limit for performance
+
+        if let Err(e) = rerank_by_semantic_similarity(
+            &mut discovered_candidates,
+            query,
+            &resolved.path,
+            &effective,
+            top_k,
+        ) {
+            // Log warning but continue without semantic reranking
+            eprintln!("Warning: semantic reranking failed: {e}");
+        } else {
+            // Reorder candidates to match reranked order
+            let reranked_order: std::collections::HashMap<_, _> = discovered_candidates
+                .iter()
+                .enumerate()
+                .map(|(idx, f)| (f.relative.clone(), idx))
+                .collect();
+
+            candidates.sort_by(|a, b| {
+                let idx_a = reranked_order
+                    .get(&a.discovered.relative)
+                    .unwrap_or(&usize::MAX);
+                let idx_b = reranked_order
+                    .get(&b.discovered.relative)
+                    .unwrap_or(&usize::MAX);
+                idx_a.cmp(idx_b)
+            });
+        }
+    }
 
     let read_budget = effective
         .max_tokens
@@ -510,9 +550,8 @@ pub fn merge_overrides_with_project(
     if let Some(focus) = overrides.focus.as_ref() {
         config.focus = Some(focus.clone());
     }
-    if let Some(include_lfs) = overrides.include_lfs {
-        config.include_lfs = include_lfs;
-    }
+    config.include_lfs = overrides.include_lfs;
+    config.semantic = overrides.semantic;
     config
 }
 
@@ -588,9 +627,8 @@ pub fn build_effective_config(
     if let Some(focus) = overrides.focus.as_ref() {
         config.focus = Some(focus.clone());
     }
-    if let Some(include_lfs) = overrides.include_lfs {
-        config.include_lfs = include_lfs;
-    }
+    config.include_lfs = overrides.include_lfs;
+    config.semantic = overrides.semantic;
     config
 }
 
@@ -956,7 +994,7 @@ fn read_and_prepare(
         Err(_) => return PrepareOutcome::InvalidUtf8(file.relative.clone()),
     };
     let lfs_pointer = is_lfs_pointer(&text);
-    let content = if lfs_pointer && config.include_lfs {
+    let content = if lfs_pointer && config.include_lfs.unwrap_or(false) {
         // Try to download LFS content
         match download_lfs_content(&canonical, &text) {
             Ok(lfs_content) => lfs_content,

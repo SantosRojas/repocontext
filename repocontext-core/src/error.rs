@@ -87,3 +87,9 @@ pub(crate) fn io_error(path: impl Into<PathBuf>, source: std::io::Error) -> Erro
         source,
     }
 }
+
+impl From<ort::Error> for Error {
+    fn from(e: ort::Error) -> Self {
+        Error::Processing(format!("ONNX Runtime error: {e}"))
+    }
+}

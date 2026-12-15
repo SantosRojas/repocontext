@@ -113,6 +113,8 @@ pub struct PackArgs {
     pub max_total_bytes: Option<u64>,
     /// Focus keywords (path words, crate/module names) to boost relevance ranking.
     pub focus: Option<String>,
+    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    pub semantic: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -131,6 +133,8 @@ pub struct TreeArgs {
     pub changed_since: Option<String>,
     /// Focus keywords (path words, crate/module names) to boost relevance ranking.
     pub focus: Option<String>,
+    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    pub semantic: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -155,6 +159,8 @@ pub struct AuditArgs {
     pub include_lockfiles: Option<bool>,
     /// Focus keywords (path words, crate/module names) to boost relevance ranking.
     pub focus: Option<String>,
+    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    pub semantic: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -201,6 +207,8 @@ pub struct SearchArgs {
     pub changed_since: Option<String>,
     /// Include lockfiles that are excluded by default.
     pub include_lockfiles: Option<bool>,
+    /// Enable semantic reranking using embeddings (requires ONNX Runtime, downloads ~22 MB model on first use).
+    pub semantic: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -396,6 +404,7 @@ impl McpServer {
             find_renames: args.find_renames,
             include_lockfiles: args.include_lockfiles,
             focus: args.focus,
+            semantic: args.semantic,
             ..PackOverrides::default()
         };
         match tokio::task::spawn_blocking(move || {
@@ -487,6 +496,7 @@ impl McpServer {
             deterministic: args.deterministic,
             changed_since: args.changed_since,
             focus: args.focus,
+            semantic: args.semantic,
             ..PackOverrides::default()
         };
         match tokio::task::spawn_blocking(move || {
@@ -538,6 +548,7 @@ impl McpServer {
             changed_since: args.changed_since,
             include_lockfiles: args.include_lockfiles,
             focus: args.focus,
+            semantic: args.semantic,
             ..PackOverrides::default()
         };
         match tokio::task::spawn_blocking(move || {
@@ -893,6 +904,7 @@ impl McpServer {
             timeout_ms: args.timeout_ms,
             use_index: false,
             use_cross_session_index: false,
+            semantic: args.semantic,
         };
         match tokio::task::spawn_blocking(move || {
             search_repository(&source, args.revision, overrides, options)
@@ -1047,6 +1059,7 @@ mod tests {
                 include_lockfiles: None,
                 max_total_bytes: None,
                 focus: None,
+                semantic: None,
             }))
             .await
             .unwrap();
@@ -1071,6 +1084,7 @@ mod tests {
                 include_lockfiles: None,
                 max_total_bytes: Some(32 * 1024 * 1024 + 1),
                 focus: None,
+                semantic: None,
             }))
             .await
             .unwrap();
@@ -1095,6 +1109,7 @@ mod tests {
                 include_lockfiles: None,
                 max_total_bytes: None,
                 focus: None,
+                semantic: None,
             }))
             .await
             .unwrap();
@@ -1157,6 +1172,7 @@ mod tests {
                 exclude_patterns: None,
                 changed_since: None,
                 include_lockfiles: None,
+                semantic: None,
             }))
             .await
             .unwrap();
@@ -1186,6 +1202,7 @@ mod tests {
                 exclude_patterns: None,
                 changed_since: None,
                 include_lockfiles: None,
+                semantic: None,
             }))
             .await
             .unwrap();

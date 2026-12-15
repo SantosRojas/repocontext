@@ -6,6 +6,7 @@ use regex::RegexBuilder;
 use crate::{
     Error, PackMode, PackOverrides, Result, SearchFileCount, SearchMatch, SearchMode,
     SearchOptions, SearchResult,
+    embeddings::rerank_by_semantic_similarity,
     git::{RepoSource, resolve_source},
     index::{get_files_with_cross_session_index, get_files_with_index},
     security::{SecretScanner, ensure_within_root_canonical, is_sensitive_path},
@@ -93,6 +94,21 @@ pub fn search_repository(
             .collect();
         (files, false)
     };
+
+    // Semantic reranking: re-rank files by semantic similarity to query
+    let mut files = files;
+    if options.semantic.unwrap_or(false) && !files.is_empty() {
+        let top_k = files.len().min(100); // Limit reranking to top 100 files for performance
+        if let Err(e) = rerank_by_semantic_similarity(
+            &mut files,
+            &options.query,
+            &resolved.path,
+            &effective,
+            top_k,
+        ) {
+            warnings.push(format!("reranking semántico falló: {e}"));
+        }
+    }
 
     let pattern_text = if options.is_regex {
         options.query.clone()

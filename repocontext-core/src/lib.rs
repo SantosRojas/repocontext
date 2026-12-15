@@ -6,6 +6,7 @@
 
 mod compress;
 mod config;
+mod embeddings;
 mod error;
 mod format;
 mod git;
@@ -18,6 +19,9 @@ mod walker;
 
 pub use compress::extract_symbols_outline;
 pub use config::{ProjectConfig, load_project_config, write_default_config};
+pub use embeddings::{
+    EmbeddingCache, SemanticEmbedder, cosine_similarity, rerank_by_semantic_similarity,
+};
 pub use error::{Error, ErrorCode, Result};
 pub use git::{
     GitCacheStats, RepoSource, ResolvedRepository, changed_files_since,
