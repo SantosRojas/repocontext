@@ -393,6 +393,10 @@ fn drain_stderr<R: Read>(mut stream: Option<R>, limit: usize) -> Vec<u8> {
 }
 
 fn run_git(mut command: Command, timeout: Duration, action: &str) -> Result<()> {
+    // Never inherit the parent's stdin: in the MCP stdio server it is the JSON-RPC
+    // pipe with a pending async read, and a child holding that handle can deadlock
+    // on Windows. Git commands here are non-interactive and must not read stdin.
+    command.stdin(Stdio::null());
     let mut child = command
         .spawn()
         .map_err(|e| Error::Git(format!("failed to start Git ({action}): {e}")))?;
@@ -440,6 +444,7 @@ pub(super) fn run_git_stdout(path: &Path, args: &[&str], timeout: Duration) -> O
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "Never")
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -561,6 +566,7 @@ pub(super) fn run_git_stdout_bounded(
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "Never")
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
